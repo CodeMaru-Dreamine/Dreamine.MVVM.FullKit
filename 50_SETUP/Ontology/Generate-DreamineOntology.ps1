@@ -1,19 +1,20 @@
 [CmdletBinding()]
 param(
     [string]$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
+    [string]$VirtualEnvironment = (Join-Path $PSScriptRoot '.venv'),
     [switch]$SkipDotNetValidation
 )
 
 $ErrorActionPreference = 'Stop'
 $schemaPath = Join-Path $PSScriptRoot 'dreamine.schema.yaml'
-$venvPath = Join-Path $PSScriptRoot '.venv'
+$venvPath = $VirtualEnvironment
 $linkmlPath = Join-Path $venvPath 'Scripts\linkml.exe'
 $pythonPath = Join-Path $venvPath 'Scripts\python.exe'
 $outputPath = Join-Path $RepositoryRoot '.ua\ontology'
 $domainGraphPath = Join-Path $RepositoryRoot '.ua\domain-graph.json'
 $knowledgeGraphPath = Join-Path $RepositoryRoot '.ua\knowledge-graph.ko.json'
 $englishKnowledgeGraphPath = Join-Path $RepositoryRoot '.ua\knowledge-graph.en.json'
-$nodePath = 'C:\Users\Minsu\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe'
+$nodePath = (Get-Command node -ErrorAction Stop).Source
 $coverageValidatorPath = Join-Path $PSScriptRoot 'Validate-SecsGemOntologyCoverage.mjs'
 $secsGemManifestPath = Join-Path $PSScriptRoot 'secsgem-packages.json'
 $sourceAuditProject = Join-Path $PSScriptRoot 'SourceAudit\Dreamine.Ontology.SourceAudit.csproj'
@@ -22,11 +23,6 @@ $sourceAuditDll = Join-Path $PSScriptRoot 'SourceAudit\bin\Release\net10.0\Dream
 
 if (-not (Test-Path -LiteralPath $linkmlPath)) {
     throw "Ontology virtual environment is missing. Create $venvPath and install requirements.txt."
-}
-if (-not (Test-Path -LiteralPath $nodePath)) {
-    $nodeCommand = Get-Command node -ErrorAction SilentlyContinue
-    if (-not $nodeCommand) { throw 'Node.js is required to build ontology instances.' }
-    $nodePath = $nodeCommand.Source
 }
 if (-not (Test-Path -LiteralPath $domainGraphPath)) {
     throw "Domain graph is missing: $domainGraphPath. Run understand-domain after the full knowledge-graph rebuild."
@@ -89,5 +85,8 @@ if (-not $SkipDotNetValidation) {
     & dotnet run --project $validatorProject --configuration Release -- (Join-Path $outputPath 'validation-sample.jsonld') (Join-Path $outputPath 'dreamine.shacl.ttl')
     if ($LASTEXITCODE -ne 0) { throw 'dotNetRDF validation failed.' }
 }
+
+& $pythonPath (Join-Path $PSScriptRoot 'Pack-Ontology.py') $outputPath
+if ($LASTEXITCODE -ne 0) { throw 'Ontology archive verification failed.' }
 
 Write-Host "Ontology artifacts generated at $outputPath"

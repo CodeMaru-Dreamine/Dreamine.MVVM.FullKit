@@ -1,9 +1,6 @@
 using DreamineWeb.KnowledgeQa.Application;
 using DreamineWeb.KnowledgeQa.Domain;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -324,30 +321,15 @@ marked missing. State the missing step explicitly and limit the answer to the ve
         if (terms.Length == 0)
             return new RepositorySearchResult([], [], new(), []);
 
-        Dictionary<string, SearchHit> hits = new(StringComparer.OrdinalIgnoreCase);
-        List<IReadOnlyList<SearchHit>> hitsByTerm = [];
-        int termIndex = 0;
-        foreach (string term in terms.Take(4))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            List<SearchHit> currentTermHits = [];
-            foreach (SearchHit hit in await RunRipgrepAsync(repositoryRoot, term, cancellationToken).ConfigureAwait(false))
-            {
-                string key = $"{hit.RelativePath}:{hit.LineNumber}";
-                SearchHit scored = hit with
-                {
-                    Score = ScoreHit(hit.RelativePath, term, hit.LineText) + ((4 - termIndex) * 100)
-                };
-                currentTermHits.Add(scored);
-                if (!hits.TryGetValue(key, out SearchHit? existing) || scored.Score > existing.Score)
-                    hits[key] = scored;
-            }
-            hitsByTerm.Add(currentTermHits);
-            termIndex += 1;
-        }
+        List<SearchHit>[] hitsByTerm = await FindHitsAsync(repositoryRoot, terms.Take(4).ToArray(), cancellationToken)
+            .ConfigureAwait(false);
+        SearchHit[] hits = hitsByTerm.SelectMany(group => group)
+            .OrderByDescending(hit => hit.Score)
+            .DistinctBy(hit => (hit.RelativePath, hit.LineNumber))
+            .ToArray();
 
         Dictionary<string, SearchHit> selected = new(StringComparer.OrdinalIgnoreCase);
-        int perTerm = Math.Max(4, MaximumSearchExcerpts / Math.Max(1, hitsByTerm.Count));
+        int perTerm = Math.Max(4, MaximumSearchExcerpts / Math.Max(1, hitsByTerm.Length));
         foreach (IReadOnlyList<SearchHit> group in hitsByTerm)
         {
             foreach (SearchHit hit in group
@@ -361,7 +343,7 @@ marked missing. State the missing step explicitly and limit the answer to the ve
                 selected.TryAdd($"{hit.RelativePath}:{hit.LineNumber}", hit);
             }
         }
-        foreach (SearchHit hit in hits.Values
+        foreach (SearchHit hit in hits
                      .OrderByDescending(item => item.Score)
                      .ThenBy(item => item.RelativePath, StringComparer.OrdinalIgnoreCase)
                      .ThenBy(item => item.LineNumber))
@@ -434,6 +416,8 @@ marked missing. State the missing step explicitly and limit the answer to the ve
         CommandChainCandidate? best = chains
             .OrderByDescending(item => item.Coverage.Steps.Count(step => step.Covered))
             .ThenByDescending(item => item.Evidence.Count)
+            .ThenBy(item => item.Evidence.FirstOrDefault()?.SourcePath, StringComparer.Ordinal)
+            .ThenBy(item => item.Evidence.FirstOrDefault()?.LineStart)
             .FirstOrDefault();
         if (best is not null)
             return new CommandTraceResult(best.Excerpts, best.Evidence, best.Coverage with { Required = required });
@@ -523,13 +507,16 @@ marked missing. State the missing step explicitly and limit the answer to the ve
             string[] lines = await File.ReadAllLinesAsync(file, cancellationToken).ConfigureAwait(false);
             for (int index = 0; index < lines.Length; index += 1)
             {
-                if (!lines[index].Contains("DreamineCommand", StringComparison.Ordinal))
+                if (!lines[index].TrimStart().StartsWith("[DreamineCommand", StringComparison.Ordinal))
                     continue;
-                int end = Math.Min(lines.Length - 1, index + 8);
+                int end = index;
+                while (end < Math.Min(lines.Length - 1, index + 8)
+                       && !lines[end + 1].Contains("DreamineCommand", StringComparison.Ordinal))
+                    end++;
                 string window = string.Join('\n', lines[index..(end + 1)]);
                 if (!Regex.IsMatch(
                         window,
-                        $@"\b{Regex.Escape(binding.MethodName)}\s*\(",
+                        $@"\b(?:void|Task|ValueTask)\s+{Regex.Escape(binding.MethodName)}\s*\(",
                         RegexOptions.None,
                         RegexTimeout))
                     continue;
@@ -543,17 +530,17 @@ marked missing. State the missing step explicitly and limit the answer to the ve
                 int methodLine = Enumerable.Range(index, end - index + 1)
                     .FirstOrDefault(line => Regex.IsMatch(
                         lines[line],
-                        $@"\b{Regex.Escape(binding.MethodName)}\s*\(",
+                        $@"\b(?:void|Task|ValueTask)\s+{Regex.Escape(binding.MethodName)}\s*\(",
                         RegexOptions.None,
                         RegexTimeout), index);
                 string receiver = targetPath.Contains('.') ? targetPath[..targetPath.IndexOf('.')] : string.Empty;
                 string targetMethod = targetPath.Contains('.') ? targetPath[(targetPath.LastIndexOf('.') + 1)..] : string.Empty;
                 string? receiverType = ResolveReceiverType(lines, receiver);
-                string viewModelType = lines.Select(line => Regex.Match(
-                        line,
-                        @"\bclass\s+(?<type>[A-Za-z_][A-Za-z0-9_]*)",
-                        RegexOptions.None,
-                        RegexTimeout))
+                // An independent helper or row class can precede the annotated ViewModel in the same file.
+                string viewModelType = lines.Take(index).Reverse()
+                    .Select(line => Regex.Match(line,
+                        @"^\s*(?:(?:public|internal|protected|private|sealed|abstract|partial|static)\s+)*class\s+(?<type>\w+)",
+                        RegexOptions.None, RegexTimeout))
                     .FirstOrDefault(match => match.Success)?.Groups["type"].Value ?? Path.GetFileNameWithoutExtension(file);
                 return new CommandDeclaration(
                     Path.GetRelativePath(repositoryRoot, file).Replace('\\', '/'),
@@ -619,7 +606,7 @@ marked missing. State the missing step explicitly and limit the answer to the ve
             {
                 if (!Regex.IsMatch(
                         lines[index],
-                        $@"\b{Regex.Escape(declaration.TargetMethod)}\s*\(",
+                        $@"\b(?:void|Task|ValueTask)\s+{Regex.Escape(declaration.TargetMethod)}\s*\(",
                         RegexOptions.None,
                         RegexTimeout))
                     continue;
@@ -638,11 +625,32 @@ marked missing. State the missing step explicitly and limit the answer to the ve
 
     private static IEnumerable<string> EnumerateSourceFiles(string root, string pattern)
     {
-        return Directory.EnumerateFiles(root, pattern, SearchOption.AllDirectories)
-            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
-                && !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
-            .Take(5_000);
+        if (!Directory.Exists(root))
+            return [];
+        return VisitSources(root, pattern).Order(StringComparer.Ordinal).Take(5_000);
     }
+
+    private static IEnumerable<string> VisitSources(string root, string pattern)
+    {
+        EnumerationOptions options = new()
+        {
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Hidden | FileAttributes.System
+        };
+        foreach (string file in Directory.EnumerateFiles(root, pattern, options))
+            if (AllowedSourceExtensions.Contains(Path.GetExtension(file)))
+                yield return file;
+        foreach (string child in Directory.EnumerateDirectories(root, "*", options))
+            if (!GeneratedDirectories.Contains(Path.GetFileName(child)))
+                foreach (string file in VisitSources(child, pattern))
+                    yield return file;
+    }
+
+    private static readonly HashSet<string> GeneratedDirectories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "bin", "obj", ".git", ".vs", "App_Data", "artifacts", ".artifacts", "wwwroot", "node_modules",
+        "Library", "Temp", "Logs", "Builds", "UserSettings"
+    };
 
     private static async Task<CommandChainCandidate> BuildCommandChainAsync(
         string repositoryRoot,
@@ -934,86 +942,31 @@ marked missing. State the missing step explicitly and limit the answer to the ve
     private static bool ContainsAny(string value, params string[] candidates) =>
         candidates.Any(candidate => value.Contains(candidate, StringComparison.OrdinalIgnoreCase));
 
-    private static async Task<IReadOnlyList<SearchHit>> RunRipgrepAsync(
-        string repositoryRoot,
-        string term,
-        CancellationToken cancellationToken)
+    private static async Task<List<SearchHit>[]> FindHitsAsync(
+        string repositoryRoot, string[] terms, CancellationToken cancellationToken)
     {
-        ProcessStartInfo startInfo = new()
+        List<SearchHit>[] results = terms.Select(_ => new List<SearchHit>()).ToArray();
+        foreach (string path in EnumerateSourceFiles(Path.Combine(repositoryRoot, "20_SOURCES"), "*"))
         {
-            FileName = ResolveRipgrepExecutable(),
-            WorkingDirectory = repositoryRoot,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-        foreach (string argument in new[]
-        {
-            "-n", "-F", "--no-heading", "--color", "never", "-m", "40",
-            "--glob", "!**/bin/**", "--glob", "!**/obj/**", "--glob", "!**/App_Data/**",
-            "--glob", "!**/artifacts/**", "--glob", "!**/.git/**", term, "20_SOURCES"
-        }) startInfo.ArgumentList.Add(argument);
-
-        try
-        {
-            using Process process = new() { StartInfo = startInfo };
-            if (!process.Start()) return [];
-            Task<string> outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            Task<string> errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
-            using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(6));
-            try { await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            cancellationToken.ThrowIfCancellationRequested();
+            string relative = Path.GetRelativePath(repositoryRoot, path).Replace('\\', '/');
+            int[] counts = new int[terms.Length];
+            int number = 0;
+            await foreach (string line in File.ReadLinesAsync(path, cancellationToken).ConfigureAwait(false))
             {
-                try { process.Kill(entireProcessTree: true); } catch { }
-                return [];
-            }
-            string output = await outputTask.ConfigureAwait(false);
-            _ = await errorTask.ConfigureAwait(false);
-            List<SearchHit> result = [];
-            foreach (string line in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
-            {
-                Match match = Regex.Match(
-                    line,
-                    @"^(.*?):(\d+):(.*)$",
-                    RegexOptions.None,
-                    RegexTimeout);
-                if (match.Success && int.TryParse(match.Groups[2].Value, out int lineNumber))
-                    result.Add(new SearchHit(match.Groups[1].Value, lineNumber, match.Groups[3].Value, 0));
-            }
-            return result;
-        }
-        catch (Exception exception) when (exception is IOException or InvalidOperationException or Win32Exception)
-        {
-            return [];
-        }
-    }
-
-    private static string ResolveRipgrepExecutable()
-    {
-        if (!OperatingSystem.IsWindows())
-            return "rg";
-
-        try
-        {
-            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string codexBin = Path.Combine(localAppData, "OpenAI", "Codex", "bin");
-            if (Directory.Exists(codexBin))
-            {
-                string? bundled = Directory.EnumerateFiles(codexBin, "rg.exe", SearchOption.AllDirectories)
-                    .OrderByDescending(File.GetLastWriteTimeUtc)
-                    .FirstOrDefault();
-                if (!string.IsNullOrWhiteSpace(bundled))
-                    return bundled;
+                number++;
+                for (int index = 0; index < terms.Length; index++)
+                {
+                    string term = terms[index];
+                    if (counts[index] >= 40 || !line.Contains(term, StringComparison.Ordinal))
+                        continue;
+                    counts[index]++;
+                    results[index].Add(new SearchHit(
+                        relative, number, line, ScoreHit(relative, term, line) + ((4 - index) * 100)));
+                }
             }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-        }
-        return "rg";
+        return results;
     }
 
     private static int ScoreHit(string path, string term, string line)

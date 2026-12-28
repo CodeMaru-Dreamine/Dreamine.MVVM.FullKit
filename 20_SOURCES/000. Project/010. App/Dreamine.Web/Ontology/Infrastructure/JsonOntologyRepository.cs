@@ -2,6 +2,7 @@ using DreamineWeb.Ontology.Application;
 using DreamineWeb.Ontology.Domain;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -17,6 +18,7 @@ public sealed class JsonOntologyRepository : IOntologyRepository
     [
         "manifest.json",
         "instances.json",
+        "instances.json.gz",
         "dreamine.schema.json",
         "architecture-validation.json",
         "linkml-shacl-validation.json",
@@ -82,8 +84,13 @@ public sealed class JsonOntologyRepository : IOntologyRepository
         }
 
         OntologyNode[] items = filtered
-            .OrderBy(node => node.CanonicalName, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(node => search.Length != 0 &&
+                (node.CanonicalName.Equals(search, StringComparison.OrdinalIgnoreCase)
+                 || node.QualifiedName.Equals(search, StringComparison.OrdinalIgnoreCase)))
+            .ThenBy(node => node.CanonicalName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(node => node.SourcePath, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(node => node.LineStart)
+            .ThenBy(node => node.StableUri, StringComparer.Ordinal)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToArray();
@@ -190,19 +197,17 @@ public sealed class JsonOntologyRepository : IOntologyRepository
         IReadOnlyDictionary<string, FileStamp> stamps,
         CancellationToken cancellationToken)
     {
-        string instancesPath = RequiredPath(directory, "instances.json");
+        string instancesName = SelectInstances(stamps);
+        string instancesPath = RequiredPath(directory, instancesName);
         string manifestPath = RequiredPath(directory, "manifest.json");
         string schemaPath = RequiredPath(directory, "dreamine.schema.json");
         long managedBefore = GC.GetTotalMemory(false);
         long workingBefore = Process.GetCurrentProcess().WorkingSet64;
         Stopwatch timer = Stopwatch.StartNew();
 
-        OntologyInstancesDocument instances;
-        await using (FileStream stream = OpenAsync(instancesPath))
-        {
-            instances = await JsonSerializer.DeserializeAsync<OntologyInstancesDocument>(stream, JsonOptions, cancellationToken)
-                .ConfigureAwait(false) ?? throw new InvalidDataException("instances.json is empty.");
-        }
+        (OntologyInstancesDocument instances, string contentHash) =
+            await ReadInstancesAsync(instancesPath, cancellationToken).ConfigureAwait(false);
+
 
         OntologyManifestDocument manifest;
         await using (FileStream stream = OpenAsync(manifestPath))
@@ -230,7 +235,9 @@ public sealed class JsonOntologyRepository : IOntologyRepository
         }
 
         OntologyTBoxClass[] tbox = await ReadTBoxAsync(schemaPath, cancellationToken).ConfigureAwait(false);
-        string contentHash = await ComputeHashAsync(instancesPath, cancellationToken).ConfigureAwait(false);
+        if (instancesName == "instances.json.gz"
+            && !string.Equals(manifest.InstancesSha256, contentHash, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The compressed ontology does not match the published manifest.");
         OntologyValidationData validation = await ReadValidationAsync(directory, manifest, contentHash, cancellationToken)
             .ConfigureAwait(false);
         OntologyFacets facets = new(
@@ -245,7 +252,10 @@ public sealed class JsonOntologyRepository : IOntologyRepository
             nodes.Count(node => !node.DefaultSearchVisible));
 
         timer.Stop();
-        long sourceBytes = WatchedFiles.Sum(file => new FileInfo(Path.Combine(directory, file)) is { Exists: true } info ? info.Length : 0);
+        // Count the representation actually read, including the reports and schema.
+        long sourceBytes = stamps["manifest.json"].Length + stamps[instancesName].Length
+            + stamps["dreamine.schema.json"].Length + stamps["architecture-validation.json"].Length
+            + stamps["linkml-shacl-validation.json"].Length + stamps["source-audit.json"].Length;
         OntologyLoadMetrics metrics = new(
             _timeProvider.GetUtcNow(),
             sourceBytes,
@@ -501,11 +511,26 @@ public sealed class JsonOntologyRepository : IOntologyRepository
         path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
         bufferSize: 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
 
-    private static async Task<string> ComputeHashAsync(string path, CancellationToken cancellationToken)
+    private static string SelectInstances(IReadOnlyDictionary<string, FileStamp> stamps)
     {
-        await using FileStream stream = OpenAsync(path);
-        byte[] hash = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
-        return Convert.ToHexString(hash).ToLowerInvariant();
+        FileStamp raw = stamps["instances.json"];
+        FileStamp compressed = stamps["instances.json.gz"];
+        return compressed.Exists && (!raw.Exists || compressed.ModifiedTicks > raw.ModifiedTicks)
+            ? "instances.json.gz" : "instances.json";
+    }
+
+    private static async Task<(OntologyInstancesDocument Document, string Hash)> ReadInstancesAsync(
+        string path, CancellationToken cancellationToken)
+    {
+        await using FileStream file = OpenAsync(path);
+        await using GZipStream? compressed = path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)
+            ? new GZipStream(file, CompressionMode.Decompress, leaveOpen: true) : null;
+        using SHA256 sha = SHA256.Create();
+        await using CryptoStream input = new((Stream?)compressed ?? file, sha, CryptoStreamMode.Read, leaveOpen: true);
+        OntologyInstancesDocument document = await JsonSerializer.DeserializeAsync<OntologyInstancesDocument>(
+            input, JsonOptions, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidDataException("The ontology document is empty.");
+        return (document, Convert.ToHexString(sha.Hash!).ToLowerInvariant());
     }
 
     private static IReadOnlyDictionary<string, FileStamp> CaptureStamps(string directory) =>
@@ -730,6 +755,9 @@ internal sealed class OntologyEvidenceDocument
 
 internal sealed class OntologyManifestDocument
 {
+    [JsonPropertyName("instancesSha256")]
+    public string? InstancesSha256 { get; set; }
+
     [JsonPropertyName("ontologyVersion")]
     public string OntologyVersion { get; set; } = string.Empty;
 

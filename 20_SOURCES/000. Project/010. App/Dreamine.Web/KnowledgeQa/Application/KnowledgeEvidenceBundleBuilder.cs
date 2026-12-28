@@ -160,6 +160,7 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
         {
             await AddVerifiedConceptExampleAsync(
                 intent,
+                normalized,
                 ranked,
                 verifiedConceptExampleUris,
                 verifiedSourceMatches,
@@ -468,6 +469,7 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
 
     private async Task AddVerifiedConceptExampleAsync(
         KnowledgeQuestionIntent intent,
+        string question,
         IDictionary<string, RankedNode> ranked,
         ISet<string> verifiedUris,
         IDictionary<string, VerifiedSourceMatch> verifiedSources,
@@ -483,44 +485,58 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
         foreach (IndexedSourceDocument document in markup)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (question.Contains("WPF", StringComparison.OrdinalIgnoreCase)
+                && !document.Source.Lines.Take(32).Any(line =>
+                    line.Text.Contains("schemas.microsoft.com/winfx/2006/xaml/presentation", StringComparison.OrdinalIgnoreCase)))
+                continue;
             VerifiedSourceMatch? match = FindBestSourceRange(intent, document.Node, document.Source);
             if (match is not null)
                 candidates.Add(match);
         }
 
-        VerifiedSourceMatch? anchor = candidates
-            .OrderByDescending(item => item.Score)
-            .ThenBy(item => item.EndLine - item.StartLine)
-            .ThenBy(item => item.Node.SourcePath, StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault();
         diagnostics.Add(new KnowledgeSearchCandidateDiagnostics(
             $"source-verified-xaml:{string.Join('+', intent.FocusTerms)}",
             markup.Count,
             candidates.Count));
-        if (anchor is null)
+
+        VerifiedSourceMatch? winner = null;
+        VerifiedSourceMatch? companion = null;
+        int bestScore = int.MinValue;
+        foreach (VerifiedSourceMatch candidate in candidates.OrderByDescending(item => item.Score)
+                     .ThenBy(item => item.EndLine - item.StartLine)
+                     .ThenBy(item => item.Node.SourcePath, StringComparer.Ordinal))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Maximum bonus is full symbol coverage (150), up to three names (120), and type (90).
+            if (candidate.Score + 360 <= bestScore)
+                break;
+            string[] symbols = ExtractBindingSymbols(candidate.Source, candidate.StartLine, candidate.EndLine);
+            IReadOnlyList<IndexedSourceDocument> documents = symbols.Length == 0 ? []
+                : await GetCodeIndexAsync(ProjectFamily(candidate.Node), cancellationToken).ConfigureAwait(false);
+            VerifiedSourceMatch? match = documents
+                .Select(document => VerifyCompanion(document, symbols, candidate.Score))
+                .OfType<VerifiedSourceMatch>()
+                .OrderByDescending(item => item.Score)
+                .ThenByDescending(item => CompanionTypePriority(item.Node))
+                .ThenBy(item => item.Node.SourcePath, StringComparer.Ordinal)
+                .FirstOrDefault();
+            int score = match?.Score ?? candidate.Score - 300;
+            if (score <= bestScore)
+                continue;
+            bestScore = score;
+            winner = candidate;
+            companion = match;
+        }
+        if (winner is null)
             return;
 
-        AddVerifiedMatch(anchor, ranked, verifiedUris, verifiedSources);
-        string featureStem = Path.GetFileNameWithoutExtension(anchor.Node.SourcePath);
-        string family = ProjectFamily(anchor.Node);
-        string[] boundSymbols = ExtractBindingSymbols(anchor.Source, anchor.StartLine, anchor.EndLine);
-        IReadOnlyList<IndexedSourceDocument> codeDocuments = await GetCodeIndexAsync(family, cancellationToken)
-            .ConfigureAwait(false);
-        VerifiedSourceMatch[] verifiedCompanions = codeDocuments
-            .Select(document => VerifyCompanion(document, boundSymbols, anchor.Score))
-            .OfType<VerifiedSourceMatch>()
-            .OrderByDescending(item => CompanionTypePriority(item.Node))
-            .ThenByDescending(item => item.Score)
-            .Take(3)
-            .ToArray();
-        foreach (VerifiedSourceMatch companion in verifiedCompanions)
-        {
+        AddVerifiedMatch(winner, ranked, verifiedUris, verifiedSources);
+        if (companion is not null)
             AddVerifiedMatch(companion, ranked, verifiedUris, verifiedSources);
-        }
         diagnostics.Add(new KnowledgeSearchCandidateDiagnostics(
-            $"source-verified-companion:{featureStem}:{string.Join('+', boundSymbols)}",
-            codeDocuments.Count,
-            verifiedCompanions.Length));
+            $"source-verified-companion:{Path.GetFileNameWithoutExtension(winner.Node.SourcePath)}",
+            candidates.Count,
+            companion is null ? 0 : 1));
     }
 
     private async Task<IReadOnlyList<IndexedSourceDocument>> GetMarkupIndexAsync(
@@ -631,8 +647,19 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
                 intent, excerpt, node.SourcePath);
             if (!assessment.IsRelevant)
                 continue;
-            int elementBonus = excerpt.Contains('<') ? 140 : 0;
-            int score = assessment.Score + elementBonus
+            // Prefer the requested element over a namespaced lookalike. A similarly named
+            // binding (e.g. a Selected… property for SelectedItem) also explains its role.
+            Match element = MarkupElementRegex().Match(excerpt);
+            bool exact = element.Success && intent.FocusTerms.Contains(
+                element.Groups[1].Value, StringComparer.OrdinalIgnoreCase);
+            string[] bindingNames = ExtractBindingSymbols(source, start, end);
+            int roleMatches = intent.FocusTerms.Count(term =>
+            {
+                string stem = PascalStemRegex().Match(term).Value;
+                return stem.Length > 2 && bindingNames.Any(symbol =>
+                    symbol.StartsWith(stem, StringComparison.OrdinalIgnoreCase));
+            });
+            int score = assessment.Score + (exact ? 200 : 0) + roleMatches * 40
                 + (node.SourceVerificationStatus.Contains("source", StringComparison.OrdinalIgnoreCase) ? 15 : 0);
             VerifiedSourceMatch candidate = new(
                 node,
@@ -661,12 +688,28 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
             .ToArray();
         if (matchingLines.Length == 0)
             return null;
-        OntologySourceLineViewModel focus = matchingLines
-            .OrderBy(line => Math.Abs(line.Number - (node.LineStart ?? line.Number)))
-            .First();
-        int start = Math.Max(1, focus.Number - 6);
-        int end = Math.Min(source.Lines[^1].Number, focus.Number + 8);
-        int score = anchorScore - 100 + Math.Min(200, matchingLines.Length * 40);
+        var declarations = matchingLines.Select(line => new
+        {
+            Line = line,
+            Names = bindingSymbols.Where(name => DeclaresIdentifier(line.Text, name)).ToArray()
+        }).ToArray();
+        int resolved = declarations.SelectMany(item => item.Names).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        // Prefer an excerpt proving several paths together, then the declaration nearest the type.
+        var focus = declarations.OrderByDescending(item => item.Names.Any(name => name.EndsWith("Command", StringComparison.Ordinal)))
+            .ThenByDescending(item => declarations
+                .Where(other => Math.Abs(other.Line.Number - item.Line.Number) <= 8)
+                .SelectMany(other => other.Names).Distinct(StringComparer.OrdinalIgnoreCase).Count())
+            .ThenByDescending(item => item.Names.Max(name => name.Length))
+            .ThenBy(item => Math.Abs(item.Line.Number - (node.LineStart ?? item.Line.Number)))
+            .First().Line;
+        // Include both definitions even when an XML summary separates them.
+        int first = matchingLines[0].Number;
+        int last = matchingLines[^1].Number;
+        bool together = last - first <= 39;
+        int start = Math.Max(1, together ? first - 3 : focus.Number - 8);
+        int end = Math.Min(source.Lines[^1].Number, together ? last + 5 : focus.Number + 8);
+        int score = anchorScore + (resolved == bindingSymbols.Count ? 150 : 0)
+            + Math.Min(120, resolved * 40) + CompanionTypePriority(node) * 30;
         return new VerifiedSourceMatch(
             node,
             source,
@@ -677,12 +720,20 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
     }
 
     private static bool LooksLikeDeclaration(string text, IReadOnlyList<string> symbols) =>
-        symbols.Any(symbol => ContainsIdentifier(text, symbol))
-        && (text.Contains("public ", StringComparison.Ordinal)
-            || text.Contains("private ", StringComparison.Ordinal)
-            || text.Contains("protected ", StringComparison.Ordinal)
-            || text.Contains("internal ", StringComparison.Ordinal)
-            || text.TrimStart().StartsWith("[", StringComparison.Ordinal));
+        DeclarationPrefixRegex().IsMatch(text) && symbols.Any(symbol => DeclaresIdentifier(text, symbol));
+
+    private static bool DeclaresIdentifier(string text, string symbol)
+    {
+        int end = text.IndexOfAny(['=', '{', ';', '(']);
+        string head = (end < 0 ? text : text[..end]).TrimEnd();
+        string name = head[(head.LastIndexOf(' ') + 1)..].TrimStart('@', '_');
+        return name.Equals(symbol, StringComparison.OrdinalIgnoreCase)
+            || (symbol.EndsWith("Command", StringComparison.Ordinal)
+                && name.Equals(symbol[..^7], StringComparison.Ordinal));
+    }
+
+    [GeneratedRegex(@"^\s*(?:\[[^\]]+\]\s*)*(?:public|private|protected|internal)\s+")]
+    private static partial Regex DeclarationPrefixRegex();
 
     private static void AddVerifiedMatch(
         VerifiedSourceMatch match,
@@ -717,8 +768,7 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
         {
             string text = lines[number - 1].Text;
             end = number;
-            if (text.Contains("/>", StringComparison.Ordinal)
-                || text.Contains("</", StringComparison.Ordinal))
+            if (text.Contains('>'))
                 break;
         }
         return (start, end);
@@ -733,11 +783,7 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
             .Where(line => line.Number >= start && line.Number <= end)
             .Select(line => line.Text));
         return BindingPathRegex().Matches(text)
-            .SelectMany(match =>
-            {
-                string path = match.Groups[1].Value;
-                return new[] { path }.Concat(path.Split('.', StringSplitOptions.RemoveEmptyEntries));
-            })
+            .Select(match => match.Groups[1].Value.Split('.')[0])
             .Where(value => value.Length > 1)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -838,7 +884,8 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
         if (node.QualifiedName.EndsWith(term, StringComparison.OrdinalIgnoreCase)) score += 90;
         if (node.SourcePath.Contains(term, StringComparison.OrdinalIgnoreCase)) score += 35;
         if (node.Signature.Contains(term, StringComparison.OrdinalIgnoreCase)) score += 30;
-        if (question.Contains(node.ProjectName, StringComparison.OrdinalIgnoreCase)) score += 120;
+        if (node.ProjectName.Length != 0 && question.Contains(node.ProjectName, StringComparison.OrdinalIgnoreCase))
+            score += 120;
         if (node.SourceVerificationStatus.Contains("source", StringComparison.OrdinalIgnoreCase)) score += 15;
         if (node.IsExcluded || node.IsStale) score -= 200;
         return score;
@@ -1200,6 +1247,12 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
         "class", "interface", "struct", "record", "enum"
     };
 
+    [GeneratedRegex(@"<([A-Za-z_]\w*)(?=[\s/>])")]
+    private static partial Regex MarkupElementRegex();
+
+    [GeneratedRegex(@"^[A-Z][a-z]+")]
+    private static partial Regex PascalStemRegex();
+
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespaceRegex();
 
@@ -1209,6 +1262,6 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
     [GeneratedRegex(@"[가-힣]{2,}")]
     private static partial Regex KoreanWordRegex();
 
-    [GeneratedRegex(@"\{Binding\s+([A-Za-z_][A-Za-z0-9_.]*)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\{Binding\s+(?:Path\s*=\s*)?([A-Za-z_][A-Za-z0-9_.]*)", RegexOptions.IgnoreCase)]
     private static partial Regex BindingPathRegex();
 }

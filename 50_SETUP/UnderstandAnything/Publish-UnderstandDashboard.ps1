@@ -108,6 +108,10 @@ New-Item -ItemType Directory -Path $ontologyDestination -Force | Out-Null
 foreach ($artifactPath in $ontologyArtifactPaths) {
     Copy-Item -LiteralPath $artifactPath -Destination (Join-Path $ontologyDestination ([System.IO.Path]::GetFileName($artifactPath))) -Force
 }
+$runtimeArchive = Join-Path $ontologySourcePath 'instances.json.gz'
+if (Test-Path -LiteralPath $runtimeArchive -PathType Leaf) {
+    Copy-Item -LiteralPath $runtimeArchive -Destination $ontologyDestination -Force
+}
 $optionalConsumerPrecedence = Join-Path $ontologySourcePath 'consumer-precedence.json'
 if (Test-Path -LiteralPath $optionalConsumerPrecedence -PathType Leaf) {
     Copy-Item -LiteralPath $optionalConsumerPrecedence -Destination (Join-Path $ontologyDestination 'consumer-precedence.json') -Force

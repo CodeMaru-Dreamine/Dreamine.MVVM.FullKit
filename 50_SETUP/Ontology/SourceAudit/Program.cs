@@ -3,9 +3,15 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
+if (args is ["--scan", var scanRoot])
+{
+    await new RepositoryScan(scanRoot, IsGeneratedSource).RunAsync(HasExcludedSegment);
+    return 0;
+}
+
 if (args.Length != 5)
 {
-    Console.Error.WriteLine("Usage: SourceAudit <repository-root> <knowledge-graph.json> <domain-graph.json> <instances.json|-> <output-directory>");
+    Console.Error.WriteLine("Usage: SourceAudit --scan <repository-root> or SourceAudit <repository-root> <knowledge-graph.json> <domain-graph.json> <instances.json|-> <output-directory>");
     return 2;
 }
 
@@ -120,7 +126,9 @@ foreach (var tree in syntaxTrees)
                 ? "dreamine_command_generator_target"
                 : generatedRegexAttribute is not null
                     ? "generated_regex_target"
-                    : "unclassified";
+                    : methodSymbol?.PartialImplementationPart is not null
+                            ? "source_implemented_partial"
+                            : "unclassified";
         var generatorAttribute = commandAttribute is not null ? "DreamineCommand"
             : generatedRegexAttribute is not null ? "GeneratedRegex" : null;
         partialMethods.Add(new PartialMethodDeclaration(
