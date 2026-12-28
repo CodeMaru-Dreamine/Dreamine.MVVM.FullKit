@@ -19,17 +19,20 @@ function Assert-Dispatch {
 
     if ($env:OPERATION -ceq 'prepare') {
         if ($env:SOURCE_RUN -or $env:PACKAGE_HASH -or $env:SYMBOL_HASH) { throw 'Preparation does not accept artifacts.' }
+        return
     }
-    elseif ($env:OPERATION -ceq 'publish') {
-        if ($env:SOURCE_RUN -notmatch '\A[1-9][0-9]{0,18}\z' -or $env:PACKAGE_HASH -notmatch '\A[a-f0-9]{64}\z') {
-            throw 'Publication requires a successful preparation run and the verified SHA-256.'
-        }
-        if ($catalog[$env:PACKAGE_ID].kind -eq 'analyzer') {
-            if ($env:SYMBOL_HASH) { throw 'Analyzer symbols are included in the package.' }
-        }
-        elseif ($env:SYMBOL_HASH -notmatch '\A[a-f0-9]{64}\z') { throw 'Missing symbol package SHA-256.' }
+    if ($env:OPERATION -cne 'publish') { throw 'Invalid operation.' }
+    Assert-PublicationInputs
+}
+
+function Assert-PublicationInputs {
+    if ($env:SOURCE_RUN -notmatch '\A[1-9][0-9]{0,18}\z' -or $env:PACKAGE_HASH -notmatch '\A[a-f0-9]{64}\z') {
+        throw 'Publication requires a successful preparation run and the verified SHA-256.'
     }
-    else { throw 'Invalid operation.' }
+    if ($catalog[$env:PACKAGE_ID].kind -eq 'analyzer') {
+        if ($env:SYMBOL_HASH) { throw 'Analyzer symbols are included in the package.' }
+    }
+    elseif ($env:SYMBOL_HASH -notmatch '\A[a-f0-9]{64}\z') { throw 'Missing symbol package SHA-256.' }
 }
 
 function Assert-MergedRun($Run, $Pulls, [string] $Repository, [string] $Revision) {

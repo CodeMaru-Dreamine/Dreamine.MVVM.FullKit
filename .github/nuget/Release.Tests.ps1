@@ -16,6 +16,42 @@ Describe 'Single-package release contract' {
     }
 
     Context 'REST eligibility with synthetic responses' -Tag 'Rest' {
+        BeforeAll {
+            function Get-RepositoryFixture([uri] $RequestUri) {
+                $path = $RequestUri.AbsolutePath
+                $repo = if ($path.StartsWith("/repos/$kit/")) { $kit } else { $library }
+                $sha = if ($repo -eq $kit) { $env:GITHUB_SHA } else { $env:MERGE_SHA }
+                $origin = @{ full_name = $repo }
+                $run = @{ id = 123; repository = $origin; head_repository = $origin
+                    head_branch = 'main'; head_sha = $sha; path = '.github/workflows/ci.yml'
+                    run_attempt = 1; status = 'completed'; conclusion = 'success'; event = 'push' }
+                if ($path -like '*/branches/main') {
+                    return @{ commit = @{ sha = $(if ($endpoint.current) { $sha } else { 'b' * 40 }) } }
+                }
+                if ($path -like '*/ci.yml/runs') {
+                    $RequestUri | Should -BeLike "*branch=main&event=push&head_sha=$sha&per_page=1"
+                    return @{ workflow_runs = @($run) }
+                }
+                if ($path -like "*/commits/$sha/pulls") {
+                    return @{ merged_at = '2026-01-01'; merge_commit_sha = $sha; base = @{ repo = $origin; ref = 'main' } }
+                }
+                if ($path -like '*/actions/runs/123') {
+                    $run.event = 'workflow_dispatch'
+                    return $run
+                }
+                throw 'Unexpected GitHub request'
+            }
+
+            function Get-DependencyFixture([string] $RequestPath, [bool] $Available) {
+                foreach ($pair in $policy[$env:PACKAGE_ID].dependencies.GetEnumerator()) {
+                    if ($RequestPath -eq "/v3-flatcontainer/$($pair.Key)/index.json" -and $Available) {
+                        return @{ versions = @($pair.Value) }
+                    }
+                }
+                return @{ versions = @() }
+            }
+        }
+
         BeforeEach {
             $env:GH_TOKEN = $null
             $env:GITHUB_REPOSITORY = $kit
@@ -30,9 +66,7 @@ Describe 'Single-package release contract' {
             $env:SOURCE_RUN = $env:PACKAGE_HASH = $env:SYMBOL_HASH = ''
             $env:GITHUB_OUTPUT = Join-Path $TestDrive ([guid]::NewGuid().ToString())
             $endpoint = @{ owner = 'minsujang'; available = $true; current = $true; indexed = $false; calls = 0 }
-            function Invoke-RestMethod {
-                [CmdletBinding()]
-                param([Parameter(Mandatory, Position = 0)][uri] $Uri, [hashtable] $Headers, [int] $MaximumRetryCount)
+            Mock -CommandName Invoke-RestMethod -MockWith {
                 $endpoint.calls++
                 $path = $Uri.AbsolutePath
                 switch -Wildcard ($path) {
@@ -40,29 +74,7 @@ Describe 'Single-package release contract' {
                         return @{ artifacts = @(@{ id = 789; expired = $false; workflow_run = @{ id = 123 }
                             name = "candidate-$env:PACKAGE_ID-$env:PACKAGE_VERSION-$env:MERGE_SHA" }) }
                     }
-                    '/repos/*' {
-                        $repo = if ($path.StartsWith("/repos/$kit/")) { $kit } else { $library }
-                        $sha = if ($repo -eq $kit) { $env:GITHUB_SHA } else { $env:MERGE_SHA }
-                        $origin = @{ full_name = $repo }
-                        $run = @{ id = 123; repository = $origin; head_repository = $origin
-                            head_branch = 'main'; head_sha = $sha; path = '.github/workflows/ci.yml'
-                            run_attempt = 1; status = 'completed'; conclusion = 'success'; event = 'push' }
-                        if ($path -like '*/branches/main') {
-                            return @{ commit = @{ sha = $(if ($endpoint.current) { $sha } else { 'b' * 40 }) } }
-                        }
-                        if ($path -like '*/ci.yml/runs') {
-                            $Uri | Should -BeLike "*branch=main&event=push&head_sha=$sha&per_page=1"
-                            return @{ workflow_runs = @($run) }
-                        }
-                        if ($path -like "*/commits/$sha/pulls") {
-                            return @{ merged_at = '2026-01-01'; merge_commit_sha = $sha; base = @{ repo = $origin; ref = 'main' } }
-                        }
-                        if ($path -like '*/actions/runs/123') {
-                            $run.event = 'workflow_dispatch'
-                            return $run
-                        }
-                        throw 'Unexpected GitHub request'
-                    }
+                    '/repos/*' { return Get-RepositoryFixture $Uri }
                     '/api/project_analyses/search' { return @{ analyses = @(@{ revision = $env:MERGE_SHA }) } }
                     '/api/qualitygates/project_status' { return @{ projectStatus = @{ status = 'OK' } } }
                     '/api/measures/component' {
@@ -79,14 +91,7 @@ Describe 'Single-package release contract' {
                         if ($endpoint.indexed) { return @{ versions = @($stable, $env:PACKAGE_VERSION) } }
                         return @{ versions = @('0.1.0', $stable, '9.9.9-preview.1') }
                     }
-                    '/v3-flatcontainer/*' {
-                        foreach ($pair in $policy[$env:PACKAGE_ID].dependencies.GetEnumerator()) {
-                            if ($path -eq "/v3-flatcontainer/$($pair.Key)/index.json" -and $endpoint.available) {
-                                return @{ versions = @($pair.Value) }
-                            }
-                        }
-                        return @{ versions = @() }
-                    }
+                    '/v3-flatcontainer/*' { return Get-DependencyFixture $path $endpoint.available }
                     '/query' {
                         return @{ data = @(@{ id = $env:PACKAGE_ID; version = $policy[$env:PACKAGE_ID].baseline
                             owners = @($endpoint.owner) }) }
