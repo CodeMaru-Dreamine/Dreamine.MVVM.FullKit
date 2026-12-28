@@ -41,7 +41,7 @@ dotnet build $project -c Release --no-restore @common
 if ($LASTEXITCODE) { throw 'Multi-target build failed.' }
 dotnet pack $project -c Release --no-restore --no-build --output $folderPath @common
 if ($LASTEXITCODE) { throw 'Pack or API check failed.' }
-if ($rule.kind -ne 'analyzer' -and !(Test-Path -LiteralPath "$folderPath.validated")) {
+if ($rule.kind -ne 'analyzer' -and -not (Test-Path -LiteralPath "$folderPath.validated")) {
     throw 'Package validation did not execute.'
 }
 & "$PSScriptRoot/Confirm-Contents.ps1" -Folder $folderPath -Package $Package -Version $Version -Revision $Revision

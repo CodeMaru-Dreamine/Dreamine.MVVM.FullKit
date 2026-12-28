@@ -481,18 +481,7 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
 
         IReadOnlyList<IndexedSourceDocument> markup = await GetMarkupIndexAsync(cancellationToken)
             .ConfigureAwait(false);
-        List<VerifiedSourceMatch> candidates = [];
-        foreach (IndexedSourceDocument document in markup)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (question.Contains("WPF", StringComparison.OrdinalIgnoreCase)
-                && !document.Source.Lines.Take(32).Any(line =>
-                    line.Text.Contains("schemas.microsoft.com/winfx/2006/xaml/presentation", StringComparison.OrdinalIgnoreCase)))
-                continue;
-            VerifiedSourceMatch? match = FindBestSourceRange(intent, document.Node, document.Source);
-            if (match is not null)
-                candidates.Add(match);
-        }
+        List<VerifiedSourceMatch> candidates = FindMarkupCandidates(intent, question, markup, cancellationToken);
 
         diagnostics.Add(new KnowledgeSearchCandidateDiagnostics(
             $"source-verified-xaml:{string.Join('+', intent.FocusTerms)}",
@@ -537,6 +526,28 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
             $"source-verified-companion:{Path.GetFileNameWithoutExtension(winner.Node.SourcePath)}",
             candidates.Count,
             companion is null ? 0 : 1));
+    }
+
+    private static List<VerifiedSourceMatch> FindMarkupCandidates(
+        KnowledgeQuestionIntent intent,
+        string question,
+        IReadOnlyList<IndexedSourceDocument> markup,
+        CancellationToken cancellationToken)
+    {
+        bool requiresWpf = question.Contains("WPF", StringComparison.OrdinalIgnoreCase);
+        List<VerifiedSourceMatch> candidates = [];
+        foreach (IndexedSourceDocument document in markup)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (requiresWpf
+                && !document.Source.Lines.Take(32).Any(line =>
+                    line.Text.Contains("schemas.microsoft.com/winfx/2006/xaml/presentation", StringComparison.OrdinalIgnoreCase)))
+                continue;
+            VerifiedSourceMatch? match = FindBestSourceRange(intent, document.Node, document.Source);
+            if (match is not null)
+                candidates.Add(match);
+        }
+        return candidates;
     }
 
     private async Task<IReadOnlyList<IndexedSourceDocument>> GetMarkupIndexAsync(
@@ -804,21 +815,6 @@ public sealed partial class KnowledgeEvidenceBundleBuilder : IEvidenceBundleBuil
         if (segments.Length > 1 && PlatformProjectSuffixes.Contains(segments[^1]))
             return string.Join('.', segments[..^1]);
         return project;
-    }
-
-    private static bool ContainsIdentifier(string text, string identifier)
-    {
-        int index = text.IndexOf(identifier, StringComparison.OrdinalIgnoreCase);
-        while (index >= 0)
-        {
-            bool left = index == 0 || !IsIdentifierCharacter(text[index - 1]);
-            int rightIndex = index + identifier.Length;
-            bool right = rightIndex == text.Length || !IsIdentifierCharacter(text[rightIndex]);
-            if (left && right)
-                return true;
-            index = text.IndexOf(identifier, index + 1, StringComparison.OrdinalIgnoreCase);
-        }
-        return false;
     }
 
     /// <inheritdoc />

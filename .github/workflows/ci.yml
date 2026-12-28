@@ -136,8 +136,56 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           if (!(Test-Path global.json)) { dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable }
           if ((dotnet --version) -ne '10.0.405') { throw 'Expected stable SDK 10.0.405.' }
-          ./.github/nuget/Test-Policy.ps1
           if ($env:GITHUB_REF -eq 'refs/heads/main' -and $env:HAS_SONAR -ne 'true') { throw 'Required Sonar analysis is unavailable.' }
+
+      - name: Test release policy, package contracts and clean consumer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $module = Join-Path $env:RUNNER_TEMP 'Pester/5.7.1'
+          $archive = "$module.nupkg"
+          $null = New-Item -ItemType Directory -Path $module
+          Invoke-WebRequest 'https://www.powershellgallery.com/api/v2/package/Pester/5.7.1' -OutFile $archive -MaximumRetryCount 2
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '4A27904C6814A5FBE4758F8E49861F6A1994AEE77B71165A5C43C0371BA6C580') {
+            throw 'Pester archive checksum mismatch.'
+          }
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $module)
+          Import-Module "$module/Pester.psd1" -ErrorAction Stop
+          $results = Join-Path $env:RUNNER_TEMP TestResults
+          $null = New-Item -Path $results -ItemType Directory -Force
+          $config = New-PesterConfiguration
+          $config.Run.Path = './.github/nuget/Release.Tests.ps1'
+          $config.Run.PassThru = $true
+          $config.CodeCoverage.Enabled = $true
+          $config.CodeCoverage.Path = './.github/nuget/*.ps1'
+          $config.CodeCoverage.ExcludeTests = $false
+          $config.CodeCoverage.OutputPath = "$results/pester.xml"
+          $config.TestResult.Enabled = $true
+          $config.TestResult.OutputPath = "$results/release-tests.xml"
+          $config.Output.Verbosity = 'Detailed'
+          $result = Invoke-Pester -Configuration $config
+          $coverage = $result.CodeCoverage
+          $commands = @($coverage.CommandsExecuted) + @($coverage.CommandsMissed)
+          $files = @($commands | Group-Object File)
+          $expected = @(Get-ChildItem .github/nuget/*.ps1)
+          if ($files.Count -ne $expected.Count) { throw 'Incomplete PowerShell measurement.' }
+          $doc = [xml]'<coverage version="1"/>'
+          foreach ($file in $files) {
+            if ($file.Name -notin $expected.FullName) { throw 'Unexpected source in Pester report.' }
+            $node = $doc.CreateElement('file')
+            $node.SetAttribute('path', $file.Name)
+            foreach ($line in ($file.Group | Group-Object Line)) {
+              $entry = $doc.CreateElement('lineToCover')
+              $entry.SetAttribute('lineNumber', $line.Name)
+              $hit = [bool]($line.Group | Where-Object { $_.HitCount -gt 0 })
+              $entry.SetAttribute('covered', $hit.ToString().ToLowerInvariant())
+              $null = $node.AppendChild($entry)
+            }
+            $null = $doc.DocumentElement.AppendChild($node)
+          }
+          $doc.Save("$results/release-coverage.xml")
+          if ($result.Result -ne 'Passed' -or $result.SkippedCount -or $result.NotRunCount) { throw 'Release checks failed.' }
 
       - name: Install SonarScanner for .NET
         if: >-
@@ -298,7 +346,8 @@ jobs:
             "/d:sonar.qualitygate.timeout=300" `
             "/d:sonar.scanner.scanAll=true" `
             "/d:sonar.sourceEncoding=UTF-8" `
-            "/d:sonar.cs.opencover.reportsPaths=$env:RUNNER_TEMP\TestResults\**\coverage.opencover.xml" `
+            "/d:sonar.coverageReportPaths=$env:RUNNER_TEMP\TestResults\release-coverage.xml" `
+          "/d:sonar.cs.opencover.reportsPaths=$env:RUNNER_TEMP\TestResults\**\coverage.opencover.xml" `
             "/d:sonar.cs.vstest.reportsPaths=$env:RUNNER_TEMP\TestResults\**\*.trx" `
             "/d:sonar.exclusions=$exclusions" `
             "/d:sonar.coverage.exclusions=$coverageExclusions" `
@@ -401,6 +450,9 @@ jobs:
             .ua/ontology/linkml-shacl-validation.json
             ${{ runner.temp }}/TestResults/**/*.trx
             ${{ runner.temp }}/TestResults/**/coverage.opencover.xml
+            ${{ runner.temp }}/TestResults/pester.xml
+            ${{ runner.temp }}/TestResults/release-tests.xml
+            ${{ runner.temp }}/TestResults/release-coverage.xml
           retention-days: 14
           if-no-files-found: warn
 

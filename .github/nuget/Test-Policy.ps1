@@ -30,6 +30,8 @@ Assert-Dispatch
 Expect-Rejection 'unlisted package' { Assert-Selection 'Dreamine.MVVM.Attributes' '1.0.7' $env:MERGE_SHA }
 Expect-Rejection 'multiple packages' { Assert-Selection '*' $env:PACKAGE_VERSION $env:MERGE_SHA }
 Expect-Rejection 'prerelease' { Assert-Selection $env:PACKAGE_ID '1.1.0-preview.1' $env:MERGE_SHA }
+Expect-Rejection 'case-changed package' { Assert-Selection $env:PACKAGE_ID.ToLowerInvariant() $env:PACKAGE_VERSION $env:MERGE_SHA }
+Expect-Rejection 'uppercase revision' { Assert-Selection $env:PACKAGE_ID $env:PACKAGE_VERSION $env:MERGE_SHA.ToUpperInvariant() }
 Expect-Rejection 'moving ref' { Assert-Selection $env:PACKAGE_ID $env:PACKAGE_VERSION 'main' }
 $env:GITHUB_REF = 'refs/tags/v1.1.0'
 Expect-Rejection 'tag dispatch' { Assert-Dispatch }
@@ -48,6 +50,17 @@ $env:PACKAGE_HASH = '9' * 64
 Expect-Rejection 'missing symbols digest' { Assert-Dispatch }
 $env:SYMBOL_HASH = 'b' * 64
 Assert-Dispatch
+$env:PACKAGE_ID = 'Dreamine.MVVM.Generators'
+$env:PACKAGE_VERSION = $catalog[$env:PACKAGE_ID].version
+Expect-Rejection 'unexpected analyzer symbols' { Assert-Dispatch }
+$env:SYMBOL_HASH = ''
+Assert-Dispatch
+$env:OPERATION = 'publish-all'
+Expect-Rejection 'arbitrary operation' { Assert-Dispatch }
+$env:OPERATION = 'publish'
+$env:PACKAGE_ID = 'Dreamine.MVVM.Interfaces'
+$env:PACKAGE_VERSION = $catalog[$env:PACKAGE_ID].version
+$env:SYMBOL_HASH = 'b' * 64
 $repo = @{full_name = $orchestrator}
 $run = @{
     id = 12345; repository = $repo; head_repository = $repo
@@ -83,6 +96,14 @@ $values = @(
 )
 Assert-Quality $analysis $gate $values $env:MERGE_SHA 90.1
 Expect-Rejection 'coverage regression' { Assert-Quality $analysis $gate $values $env:MERGE_SHA 90.2 }
+foreach ($invalid in 'NaN', 'Infinity', '101', '') {
+    $values[4].value = $invalid
+    Expect-Rejection "invalid coverage [$invalid]" { Assert-Quality $analysis $gate $values $env:MERGE_SHA 90 }
+}
+$values[4].value = '90.1'
+$values[1].value = '2.0'
+Expect-Rejection 'rating regression' { Assert-Quality $analysis $gate $values $env:MERGE_SHA 90 }
+$values[1].value = '1.0'
 Expect-Rejection 'stale analysis' { Assert-Quality $analysis $gate $values $env:GITHUB_SHA 90 }
 $gate.status = 'ERROR'
 Expect-Rejection 'quality gate failure' { Assert-Quality $analysis $gate $values $env:MERGE_SHA 90 }

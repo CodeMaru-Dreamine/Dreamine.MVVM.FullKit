@@ -13,7 +13,7 @@ function Assert-CurrentMain([string] $Repository, [string] $Revision) {
     $runs = Get-GitHubData "$Repository/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$Revision&per_page=1"
     $pulls = Get-GitHubData "$Repository/commits/$Revision/pulls"
     Assert-MergedRun $runs.workflow_runs[0] $pulls $Repository $Revision
-    Write-Host "Verified $Repository $Revision with $($runs.workflow_runs[0].html_url)"
+    Write-Information -InformationAction Continue "Verified $Repository $Revision with $($runs.workflow_runs[0].html_url)"
 }
 
 $id = $env:PACKAGE_ID

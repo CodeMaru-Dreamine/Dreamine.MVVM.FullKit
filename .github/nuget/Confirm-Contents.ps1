@@ -11,7 +11,7 @@ $prefix = "$Package.$Version"
 $expected = @("$prefix.nupkg")
 if ($rule.kind -ne 'analyzer') { $expected += "$prefix.snupkg" }
 $files = @(Get-ChildItem -LiteralPath $Folder -Force)
-if ($files.Count -ne $expected.Count -or ($files | Where-Object { $_.PSIsContainer -or $_.LinkType -or $expected -cnotcontains $_.Name })) {
+if ($files.Count -ne $expected.Count -or ($files | Where-Object { $_.PSIsContainer -or $_.LinkType -or [array]::IndexOf($expected, $_.Name) -lt 0 })) {
     throw 'Unexpected package files.'
 }
 
@@ -40,7 +40,7 @@ function Assert-PackageMetadata($Metadata) {
         $declared = @($matching[0].dependency | Where-Object { $_ })
         $wanted = @($rule.dependencies.Keys | ForEach-Object { "$_@$($rule.dependencies[$_])" })
         $actual = @($declared | ForEach-Object { "$($_.id)@$($_.version)" })
-        if ($actual.Count -ne $wanted.Count -or ($wanted | Where-Object { $actual -cnotcontains $_ })) {
+        if ($actual.Count -ne $wanted.Count -or ($wanted | Where-Object { [array]::IndexOf($actual, $_) -lt 0 })) {
             throw "Unexpected dependency floor for $tfm."
         }
     }
@@ -54,9 +54,9 @@ $paths = switch ($rule.kind) {
 foreach ($file in $files) {
     $symbol = $file.Extension -ceq '.snupkg'
     $assets = @("$Package.nuspec", '_rels/.rels', '[Content_Types].xml')
-    if (!$symbol) { $assets += @('README.md', 'icon.png') }
+    if (-not $symbol) { $assets += @('README.md', 'icon.png') }
     foreach ($path in $paths) {
-        if (!$symbol) { $assets += @("$path/$Package.dll", "$path/$Package.xml") }
+        if (-not $symbol) { $assets += @("$path/$Package.dll", "$path/$Package.xml") }
         if ($symbol -or $rule.kind -eq 'analyzer') { $assets += "$path/$Package.pdb" }
     }
     $zip = [IO.Compression.ZipFile]::OpenRead($file.FullName)
@@ -64,11 +64,11 @@ foreach ($file in $files) {
         $names = @($zip.Entries.FullName)
         if (($names | Sort-Object -Unique).Count -ne $names.Count) { throw 'Duplicate entries.' }
         foreach ($asset in $assets) {
-            if ($names -cnotcontains $asset -or $zip.GetEntry($asset).Length -eq 0) { throw "Missing or empty $asset." }
+            if ([array]::IndexOf($names, $asset) -lt 0 -or $zip.GetEntry($asset).Length -eq 0) { throw "Missing or empty $asset." }
         }
         foreach ($entry in $zip.Entries) {
-            if ($assets -cnotcontains $entry.FullName -and
-                $entry.FullName -cnotmatch '\A(package/services/metadata/core-properties/nuget\.psmdcp|README_(ko|KO)\.md)\z') {
+            if ([array]::IndexOf($assets, $entry.FullName) -lt 0 -and
+                -not [regex]::IsMatch($entry.FullName, '\A(package/services/metadata/core-properties/nuget\.psmdcp|README_(ko|KO)\.md)\z')) {
                 throw 'Unapproved payload.'
             }
             if ($entry.Length -gt 16MB) { throw 'Unexpected asset size.' }

@@ -14,11 +14,13 @@ namespace DreamineWeb.Ontology.Infrastructure;
 /// </summary>
 public sealed class JsonOntologyRepository : IOntologyRepository
 {
+    private const string ManifestFile = "manifest.json";
+    private const string CompressedInstancesFile = "instances.json.gz";
     private static readonly string[] WatchedFiles =
     [
-        "manifest.json",
+        ManifestFile,
         "instances.json",
-        "instances.json.gz",
+        CompressedInstancesFile,
         "dreamine.schema.json",
         "architecture-validation.json",
         "linkml-shacl-validation.json",
@@ -199,7 +201,7 @@ public sealed class JsonOntologyRepository : IOntologyRepository
     {
         string instancesName = SelectInstances(stamps);
         string instancesPath = RequiredPath(directory, instancesName);
-        string manifestPath = RequiredPath(directory, "manifest.json");
+        string manifestPath = RequiredPath(directory, ManifestFile);
         string schemaPath = RequiredPath(directory, "dreamine.schema.json");
         long managedBefore = GC.GetTotalMemory(false);
         long workingBefore = Process.GetCurrentProcess().WorkingSet64;
@@ -235,7 +237,7 @@ public sealed class JsonOntologyRepository : IOntologyRepository
         }
 
         OntologyTBoxClass[] tbox = await ReadTBoxAsync(schemaPath, cancellationToken).ConfigureAwait(false);
-        if (instancesName == "instances.json.gz"
+        if (instancesName == CompressedInstancesFile
             && !string.Equals(manifest.InstancesSha256, contentHash, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The compressed ontology does not match the published manifest.");
         OntologyValidationData validation = await ReadValidationAsync(directory, manifest, contentHash, cancellationToken)
@@ -253,7 +255,7 @@ public sealed class JsonOntologyRepository : IOntologyRepository
 
         timer.Stop();
         // Count the representation actually read, including the reports and schema.
-        long sourceBytes = stamps["manifest.json"].Length + stamps[instancesName].Length
+        long sourceBytes = stamps[ManifestFile].Length + stamps[instancesName].Length
             + stamps["dreamine.schema.json"].Length + stamps["architecture-validation.json"].Length
             + stamps["linkml-shacl-validation.json"].Length + stamps["source-audit.json"].Length;
         OntologyLoadMetrics metrics = new(
@@ -280,7 +282,7 @@ public sealed class JsonOntologyRepository : IOntologyRepository
         JsonDocument? audit = await TryReadReportAsync(directory, "source-audit.json", artifacts, cancellationToken).ConfigureAwait(false);
         JsonDocument? architecture = await TryReadReportAsync(directory, "architecture-validation.json", artifacts, cancellationToken).ConfigureAwait(false);
         JsonDocument? linkml = await TryReadReportAsync(directory, "linkml-shacl-validation.json", artifacts, cancellationToken).ConfigureAwait(false);
-        artifacts.Insert(0, BuildArtifactState(directory, "manifest.json", true, manifest.GeneratedAt, null));
+        artifacts.Insert(0, BuildArtifactState(directory, ManifestFile, true, manifest.GeneratedAt, null));
 
         try
         {
@@ -514,9 +516,9 @@ public sealed class JsonOntologyRepository : IOntologyRepository
     private static string SelectInstances(IReadOnlyDictionary<string, FileStamp> stamps)
     {
         FileStamp raw = stamps["instances.json"];
-        FileStamp compressed = stamps["instances.json.gz"];
+        FileStamp compressed = stamps[CompressedInstancesFile];
         return compressed.Exists && (!raw.Exists || compressed.ModifiedTicks > raw.ModifiedTicks)
-            ? "instances.json.gz" : "instances.json";
+            ? CompressedInstancesFile : "instances.json";
     }
 
     private static async Task<(OntologyInstancesDocument Document, string Hash)> ReadInstancesAsync(

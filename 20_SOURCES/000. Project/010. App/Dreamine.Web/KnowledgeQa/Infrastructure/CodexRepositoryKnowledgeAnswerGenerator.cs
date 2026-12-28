@@ -416,8 +416,8 @@ marked missing. State the missing step explicitly and limit the answer to the ve
         CommandChainCandidate? best = chains
             .OrderByDescending(item => item.Coverage.Steps.Count(step => step.Covered))
             .ThenByDescending(item => item.Evidence.Count)
-            .ThenBy(item => item.Evidence.FirstOrDefault()?.SourcePath, StringComparer.Ordinal)
-            .ThenBy(item => item.Evidence.FirstOrDefault()?.LineStart)
+            .ThenBy(item => item.FirstEvidence?.SourcePath, StringComparer.Ordinal)
+            .ThenBy(item => item.FirstEvidence?.LineStart)
             .FirstOrDefault();
         if (best is not null)
             return new CommandTraceResult(best.Excerpts, best.Evidence, best.Coverage with { Required = required });
@@ -637,13 +637,13 @@ marked missing. State the missing step explicitly and limit the answer to the ve
             IgnoreInaccessible = true,
             AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Hidden | FileAttributes.System
         };
-        foreach (string file in Directory.EnumerateFiles(root, pattern, options))
-            if (AllowedSourceExtensions.Contains(Path.GetExtension(file)))
+        foreach (string file in Directory.EnumerateFiles(root, pattern, options)
+                     .Where(path => AllowedSourceExtensions.Contains(Path.GetExtension(path))))
+            yield return file;
+        foreach (string child in Directory.EnumerateDirectories(root, "*", options)
+                     .Where(path => !GeneratedDirectories.Contains(Path.GetFileName(path))))
+            foreach (string file in VisitSources(child, pattern))
                 yield return file;
-        foreach (string child in Directory.EnumerateDirectories(root, "*", options))
-            if (!GeneratedDirectories.Contains(Path.GetFileName(child)))
-                foreach (string file in VisitSources(child, pattern))
-                    yield return file;
     }
 
     private static readonly HashSet<string> GeneratedDirectories = new(StringComparer.OrdinalIgnoreCase)
@@ -1008,7 +1008,10 @@ marked missing. State the missing step explicitly and limit the answer to the ve
     private sealed record CommandChainCandidate(
         IReadOnlyList<ServerSearchExcerpt> Excerpts,
         IReadOnlyList<EvidenceReference> Evidence,
-        KnowledgeEvidenceCoverage Coverage);
+        KnowledgeEvidenceCoverage Coverage)
+    {
+        public EvidenceReference? FirstEvidence => Evidence.Count == 0 ? null : Evidence[0];
+    }
     private sealed record ProjectSearchScope(string SearchRoot, string FamilyName);
     private sealed record CommandBindingCandidate(
         string CommandName,

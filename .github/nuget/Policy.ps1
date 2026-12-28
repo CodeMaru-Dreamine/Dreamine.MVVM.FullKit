@@ -5,9 +5,9 @@ $publisher = 'CodeMaru-Dreamine'
 $orchestrator = "$publisher/Dreamine.MVVM.FullKit"
 
 function Assert-Selection([string] $Package, [string] $Version, [string] $Revision) {
-    if ($catalog.Keys -cnotcontains $Package) { throw 'Package is outside the release list.' }
+    if ([array]::IndexOf([string[]]$catalog.Keys, $Package) -lt 0) { throw 'Package is outside the release list.' }
     if ($Version -cne $catalog[$Package].version) { throw 'Unexpected or non-stable version.' }
-    if ($Revision -cnotmatch '\A[0-9a-f]{40}\z') { throw 'An exact merge SHA is required.' }
+    if (-not [regex]::IsMatch($Revision, '\A[0-9a-f]{40}\z')) { throw 'An exact merge SHA is required.' }
 }
 
 function Assert-Dispatch {
@@ -69,6 +69,9 @@ function Assert-Quality($Analysis, $Status, $Measures, [string] $Revision, [doub
     foreach ($key in 'security_rating', 'reliability_rating', 'sqale_rating') {
         if ([double]$m[$key] -ne 1) { throw "Rating must be A for $key." }
     }
-    if (!$m['coverage'] -or [double]$m['coverage'] -lt $Minimum) { throw "Coverage below $Minimum or missing." }
-    if (!$m.ContainsKey('vulnerabilities') -or $m['vulnerabilities'] -ne '0') { throw 'Review security findings first.' }
+    $coverage = [double]$m['coverage']
+    if (-not $m['coverage'] -or -not [double]::IsFinite($coverage) -or $coverage -gt 100 -or $coverage -lt $Minimum) {
+        throw "Coverage below $Minimum, invalid or missing."
+    }
+    if (-not $m.ContainsKey('vulnerabilities') -or $m['vulnerabilities'] -ne '0') { throw 'Review security findings first.' }
 }

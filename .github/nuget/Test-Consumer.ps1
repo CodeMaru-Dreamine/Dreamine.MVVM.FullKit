@@ -8,7 +8,7 @@ param(
 )
 . "$PSScriptRoot/Policy.ps1"
 $rule = $catalog[$Package]
-if (!$rule -or $rule.version -cne $Version) { throw 'Unknown candidate.' }
+if (-not $rule -or $rule.version -cne $Version) { throw 'Unknown candidate.' }
 if (Test-Path -LiteralPath $Work) { throw 'Use an empty consumer directory.' }
 $homePath = (New-Item -ItemType Directory -Path $Work).FullName
 if ($Feed) { $Feed = (Resolve-Path -LiteralPath $Feed).Path }
@@ -133,7 +133,7 @@ internal partial class Probe $head
     Invoke-ConsumerBuild build app/Consumer.csproj --no-restore -c Release -warnaserror
     Invoke-ConsumerBuild run --project app/Consumer.csproj --no-build -c Release -f $runtime
     $assets = Get-Content app/obj/project.assets.json -Raw | ConvertFrom-Json -AsHashtable
-    if (!$assets.libraries.Contains("$Package/$Version") -or
+    if (-not $assets.libraries.Contains("$Package/$Version") -or
         ($assets.libraries.Values | Where-Object { $_.type -eq 'project' })) { throw 'Unexpected restore graph.' }
     if ($Feed) {
         $leaf = "$Package.$Version.nupkg"
