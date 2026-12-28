@@ -1,0 +1,74 @@
+{
+  "Dreamine.MVVM.Interfaces": {
+    "directory": "Interfaces",
+    "version": "1.1.0",
+    "baseline": "1.0.7",
+    "coverage": 100,
+    "kind": "portable",
+    "dependencies": {}
+  },
+  "Dreamine.MVVM.ViewModels": {
+    "directory": "ViewModels",
+    "version": "1.1.0",
+    "baseline": "1.0.5",
+    "coverage": 83.3,
+    "kind": "portable",
+    "dependencies": {}
+  },
+  "Dreamine.MVVM.Locators": {
+    "directory": "Locators",
+    "version": "1.1.0",
+    "baseline": "1.0.10",
+    "coverage": 89.2,
+    "kind": "portable",
+    "dependencies": {
+      "Dreamine.MVVM.Interfaces": "1.1.0"
+    }
+  },
+  "Dreamine.MVVM.Core": {
+    "directory": "Core",
+    "version": "1.1.0",
+    "baseline": "1.0.13",
+    "coverage": 90.4,
+    "kind": "portable",
+    "dependencies": {
+      "Dreamine.MVVM.Attributes": "1.0.7",
+      "Dreamine.MVVM.Locators": "1.1.0"
+    }
+  },
+  "Dreamine.MVVM.Generators": {
+    "directory": "Generators",
+    "version": "1.1.0",
+    "baseline": "1.0.13",
+    "coverage": 93.4,
+    "kind": "analyzer",
+    "dependencies": {}
+  },
+  "Dreamine.Hybrid.Wpf": {
+    "directory": "Hybrid.Wpf",
+    "version": "1.0.4",
+    "baseline": "1.0.3",
+    "coverage": 100,
+    "kind": "desktop",
+    "dependencies": {
+      "Dreamine.Hybrid": "1.0.3",
+      "Microsoft.AspNetCore.Components.WebView.Wpf": "8.0.100",
+      "Microsoft.Web.WebView2": "1.0.3719.77"
+    }
+  },
+  "Dreamine.UI.Wpf.Controls": {
+    "directory": "UI.Wpf.Controls",
+    "version": "1.1.0",
+    "baseline": "1.0.1",
+    "coverage": 100,
+    "kind": "desktop",
+    "dependencies": {
+      "Dreamine.MVVM.Core": "1.1.0",
+      "Dreamine.MVVM.Interfaces": "1.1.0",
+      "Dreamine.MVVM.Locators": "1.1.0",
+      "Dreamine.MVVM.ViewModels": "1.1.0",
+      "Dreamine.UI.Abstractions": "1.0.1",
+      "Dreamine.UI.Wpf": "1.0.1"
+    }
+  }
+}

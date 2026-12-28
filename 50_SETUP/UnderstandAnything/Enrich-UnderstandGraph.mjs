@@ -214,15 +214,17 @@ function projectInfo(filePath) {
   return info;
 }
 
+const identifiersByFile = new Map();
 function identifierIndex(paths) {
   const index = new Map();
   for (const filePath of paths) {
     const source = readSource(filePath);
     if (!source) continue;
-    const identifiers = unique(source.text.match(/\b[A-Za-z_][A-Za-z0-9_]{3,}\b/g) ?? []);
+    const identifiers = new Set(source.text.match(/\b[A-Za-z_]\w*\b/g) ?? []);
+    identifiersByFile.set(filePath, identifiers);
     for (const identifier of identifiers) {
       const list = index.get(identifier) ?? [];
-      if (list.length < 12) list.push(filePath);
+      list.push(filePath);
       index.set(identifier, list);
     }
   }
@@ -264,8 +266,8 @@ for (const node of classes) {
   const body = source.lines.slice(start - 1, end).join("\n");
   const properties = unique([...body.matchAll(/\b(?:public|protected|internal)\s+(?:static\s+|virtual\s+|override\s+|required\s+|init\s+|new\s+)*([\w<>,.?\[\] ]+)\s+([A-Za-z_]\w*)\s*\{\s*(?:get|set|init)\b/g)].map((match) => `${compact(match[1])} ${match[2]}`));
   const events = unique([...body.matchAll(/\bevent\s+([\w<>,.?\[\] ]+)\s+([A-Za-z_]\w*)/g)].map((match) => `${compact(match[1])} ${match[2]}`));
-  const relatedSamples = sampleIndex.get(node.name) ?? [];
-  const relatedTests = testIndex.get(node.name) ?? [];
+  const relatedSamples = (sampleIndex.get(node.name) ?? []).filter(file => file !== node.filePath).slice(0, 12);
+  const relatedTests = (testIndex.get(node.name) ?? []).filter(file => file !== node.filePath).slice(0, 12);
   const obsolete = /\[Obsolete(?:Attribute)?(?:\(([^\]]*)\))?\]/.exec(source.lines.slice(Math.max(0, start - 5), start).join(" "));
   node.summary = doc.summary || node.summary;
   node.apiMeta = {
@@ -305,8 +307,11 @@ for (const node of functions) {
   for (const exception of codeExceptions(source.lines, start, end)) {
     if (!exceptions.some((item) => item.type === exception.type)) exceptions.push(exception);
   }
-  const relatedSamples = sampleIndex.get(node.name) ?? [];
-  const relatedTests = testIndex.get(node.name) ?? [];
+  // A bare name such as Dispose, Execute or Reset does not establish a method reference.
+  const matchesOwner = file => file !== node.filePath && containingClass
+    && identifiersByFile.get(file)?.has(containingClass.name);
+  const relatedSamples = (sampleIndex.get(node.name) ?? []).filter(matchesOwner).slice(0, 12);
+  const relatedTests = (testIndex.get(node.name) ?? []).filter(matchesOwner).slice(0, 12);
   node.summary = doc.summary || node.summary;
   node.apiMeta = {
     kind: declaration.constructor ? "constructor" : "method",
@@ -391,7 +396,9 @@ for (const fn of functions) {
   const body = source.lines.slice(fn.lineRange[0] - 1, fn.lineRange[1]).join("\n");
   const calls = unique([...body.matchAll(/\b([A-Za-z_]\w*)\s*(?:<[^;{}()]+>)?\s*\(/g)].map((match) => match[1])).slice(0, 40);
   for (const calledName of calls) {
-    const candidates = (functionNameIndex.get(calledName) ?? []).filter((candidate) => candidate.id !== fn.id);
+    const candidates = (functionNameIndex.get(calledName) ?? []).filter(candidate =>
+      candidate.id !== fn.id && (candidate.filePath === fn.filePath ||
+        (candidate.apiMeta?.containingType && source.text.includes(nodesById.get(candidate.apiMeta.containingType)?.name))));
     const sameFile = candidates.filter((candidate) => candidate.filePath === fn.filePath);
     const target = sameFile.length === 1 ? sameFile[0] : candidates.length === 1 ? candidates[0] : null;
     if (target) addEdge(fn.id, target.id, "calls", "identifier-call", 0.65);

@@ -106,6 +106,9 @@ def main() -> int:
                 target_query = shape_graph.value(target_node, SH.select)
                 if target_query:
                     target_nodes.update(row[0] for row in projection.query(str(target_query)))
+        expected = candidate_count(rule, elements, relations, owners)
+        if len(target_nodes) != expected:
+            raise ValueError(f"{rule_id} targeted {len(target_nodes)} entries, expected {expected}.")
         actual_conforms, _, actual_violations = run_validation(projection, shape_graph)
         full_conforms = full_conforms and actual_conforms
         positive_graph = Graph().parse((fixtures_directory / f"{rule_id}.positive.ttl").as_uri(), format="turtle")
@@ -118,7 +121,7 @@ def main() -> int:
             "shape": rule_id,
             "generatedNodeShapeCount": generated_shape_count,
             "targetNodeCount": len(target_nodes),
-            "candidateNodeCount": candidate_count(rule, elements, relations, owners),
+            "candidateNodeCount": expected,
             "actualViolationCount": actual_violations,
             "positiveFixture": {"conforms": positive_conforms, "violations": positive_violations},
             "negativeFixture": {"conforms": negative_conforms, "violations": negative_violations},

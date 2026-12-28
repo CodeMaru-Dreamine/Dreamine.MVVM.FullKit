@@ -71,12 +71,8 @@ PREFIX dreamine: <https://dreamine.kr/ontology/>
 SELECT ?this WHERE {{
   ?this dreamine:relation_type ?relationType ; dreamine:source ?source .
   FILTER (?relationType IN ({relation_types}))
-  {{ ?source rdf:type dreamine:ViewModel . }}
-  UNION
-  {{
-    ?source dreamine:containedBy ?owner .
-    ?owner rdf:type dreamine:ViewModel .
-  }}
+  ?owner rdf:type dreamine:ViewModel .
+  ?source dreamine:containedBy? ?owner .
 }}
 """.strip()
 

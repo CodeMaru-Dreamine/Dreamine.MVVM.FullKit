@@ -7,8 +7,58 @@ on:
   pull_request:
     branches: [main]
 
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Prepare a single candidate, or publish a previously verified one
+        type: choice
+        options: [prepare, publish]
+        default: prepare
+        required: true
+      package:
+        description: Existing package ID
+        type: choice
+        options:
+          - Dreamine.MVVM.Interfaces
+          - Dreamine.MVVM.ViewModels
+          - Dreamine.MVVM.Locators
+          - Dreamine.MVVM.Core
+          - Dreamine.MVVM.Generators
+          - Dreamine.Hybrid.Wpf
+          - Dreamine.UI.Wpf.Controls
+        required: true
+      version:
+        description: Exact stable version from packages.json
+        required: true
+        type: string
+      revision:
+        description: Library main merge commit (40 lowercase hex digits)
+        required: true
+        type: string
+      source_run:
+        description: Successful preparation run ID (publish only)
+        type: string
+      package_hash:
+        description: SHA-256 of the verified nupkg (publish only)
+        type: string
+      symbol_hash:
+        description: SHA-256 of the verified snupkg (publish only, blank for analyzer)
+        type: string
+
+permissions: {}
+
+env:
+  OPERATION: ${{ inputs.operation }}
+  PACKAGE_ID: ${{ inputs.package }}
+  PACKAGE_VERSION: ${{ inputs.version }}
+  MERGE_SHA: ${{ inputs.revision }}
+  SOURCE_RUN: ${{ inputs.source_run }}
+  PACKAGE_HASH: ${{ inputs.package_hash }}
+  SYMBOL_HASH: ${{ inputs.symbol_hash }}
+
 jobs:
   build-and-test:
+    if: github.event_name != 'workflow_dispatch'
     name: Windows build and tests
     runs-on: windows-2025
     permissions:
@@ -20,12 +70,13 @@ jobs:
       # Advance this only when starting a new quality/release cycle. Sonar's
       # "Previous version" baseline intentionally depends on a stable version.
       SONAR_PROJECT_VERSION: 1.0.2
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      HAS_SONAR: ${{ secrets.SONAR_TOKEN != '' }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           submodules: false
           fetch-depth: 0
 
@@ -35,6 +86,7 @@ jobs:
       - name: Checkout submodules
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           $modules = @()
           $current = @{}
 
@@ -71,15 +123,73 @@ jobs:
           }
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
+            8.0.428
+            9.0.315
+            10.0.405
+
+      - name: Check release safeguards
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (!(Test-Path global.json)) { dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable }
+          if ((dotnet --version) -ne '10.0.405') { throw 'Expected stable SDK 10.0.405.' }
+          if ($env:GITHUB_REF -eq 'refs/heads/main' -and $env:HAS_SONAR -ne 'true') { throw 'Required Sonar analysis is unavailable.' }
+
+      - name: Test release policy, package contracts and clean consumer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $module = Join-Path $env:RUNNER_TEMP 'Pester/5.7.1'
+          $archive = "$module.nupkg"
+          $null = New-Item -ItemType Directory -Path $module
+          Invoke-WebRequest 'https://www.powershellgallery.com/api/v2/package/Pester/5.7.1' -OutFile $archive -MaximumRetryCount 2
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '4A27904C6814A5FBE4758F8E49861F6A1994AEE77B71165A5C43C0371BA6C580') {
+            throw 'Pester archive checksum mismatch.'
+          }
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $module)
+          Import-Module "$module/Pester.psd1" -ErrorAction Stop
+          $results = Join-Path $env:RUNNER_TEMP TestResults
+          $null = New-Item -Path $results -ItemType Directory -Force
+          $config = New-PesterConfiguration
+          $config.Run.Path = './.github/nuget/Release.Tests.ps1'
+          $config.Run.PassThru = $true
+          $config.CodeCoverage.Enabled = $true
+          $config.CodeCoverage.Path = './.github/nuget/*.ps1'
+          $config.CodeCoverage.ExcludeTests = $false
+          $config.CodeCoverage.OutputPath = "$results/pester.xml"
+          $config.TestResult.Enabled = $true
+          $config.TestResult.OutputPath = "$results/release-tests.xml"
+          $config.Output.Verbosity = 'Detailed'
+          $result = Invoke-Pester -Configuration $config
+          $coverage = $result.CodeCoverage
+          $commands = @($coverage.CommandsExecuted) + @($coverage.CommandsMissed)
+          $files = @($commands | Group-Object File)
+          $expected = @(Get-ChildItem .github/nuget/*.ps1)
+          if ($files.Count -ne $expected.Count) { throw 'Incomplete PowerShell measurement.' }
+          $doc = [xml]'<coverage version="1"/>'
+          foreach ($file in $files) {
+            if ($file.Name -notin $expected.FullName) { throw 'Unexpected source in Pester report.' }
+            $node = $doc.CreateElement('file')
+            $node.SetAttribute('path', $file.Name)
+            foreach ($line in ($file.Group | Group-Object Line)) {
+              $entry = $doc.CreateElement('lineToCover')
+              $entry.SetAttribute('lineNumber', $line.Name)
+              $hit = [bool]($line.Group | Where-Object { $_.HitCount -gt 0 })
+              $entry.SetAttribute('covered', $hit.ToString().ToLowerInvariant())
+              $null = $node.AppendChild($entry)
+            }
+            $null = $doc.DocumentElement.AppendChild($node)
+          }
+          $doc.Save("$results/release-coverage.xml")
+          if ($result.Result -ne 'Passed' -or $result.SkippedCount -or $result.NotRunCount) { throw 'Release checks failed.' }
 
       - name: Install SonarScanner for .NET
         if: >-
-          env.SONAR_TOKEN != '' &&
+          env.HAS_SONAR == 'true' &&
           (github.ref == 'refs/heads/main' ||
            (github.event_name == 'pull_request' &&
             github.actor != 'dependabot[bot]' &&
@@ -92,6 +202,7 @@ jobs:
 
       - name: Restore test projects
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           dotnet restore "20_SOURCES/200. Tests/Dreamine.FullKit.Tests/Dreamine.FullKit.Tests.csproj"
           dotnet restore "20_SOURCES/200. Tests/Dreamine.FullKit.Wpf.Tests/Dreamine.FullKit.Wpf.Tests.csproj"
           dotnet restore "20_SOURCES/200. Tests/UI.WinForms.Tests/Dreamine.UI.WinForms.Tests.csproj"
@@ -113,8 +224,10 @@ jobs:
           dotnet restore "20_SOURCES/000. Project/010. App/Wedding.Layouts.Editor.Wpf/Wedding.Layouts.Editor.Wpf.csproj"
 
       - name: Begin SonarCloud analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         if: >-
-          env.SONAR_TOKEN != '' &&
+          env.HAS_SONAR == 'true' &&
           (github.ref == 'refs/heads/main' ||
            (github.event_name == 'pull_request' &&
             github.actor != 'dependabot[bot]' &&
@@ -233,7 +346,8 @@ jobs:
             "/d:sonar.qualitygate.timeout=300" `
             "/d:sonar.scanner.scanAll=true" `
             "/d:sonar.sourceEncoding=UTF-8" `
-            "/d:sonar.cs.opencover.reportsPaths=$env:RUNNER_TEMP\TestResults\**\coverage.opencover.xml" `
+            "/d:sonar.coverageReportPaths=$env:RUNNER_TEMP\TestResults\release-coverage.xml" `
+          "/d:sonar.cs.opencover.reportsPaths=$env:RUNNER_TEMP\TestResults\**\coverage.opencover.xml" `
             "/d:sonar.cs.vstest.reportsPaths=$env:RUNNER_TEMP\TestResults\**\*.trx" `
             "/d:sonar.exclusions=$exclusions" `
             "/d:sonar.coverage.exclusions=$coverageExclusions" `
@@ -244,10 +358,11 @@ jobs:
       - name: Run tests
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           $settings = ".github/coverlet.runsettings"
           $results = Join-Path $env:RUNNER_TEMP "TestResults"
 
-          dotnet test "20_SOURCES/200. Tests/Dreamine.FullKit.Tests/Dreamine.FullKit.Tests.csproj" --no-restore --configuration Release -m:1 --verbosity minimal --filter "Category!=GeneratedOntology" --collect:"XPlat Code Coverage" --settings $settings --results-directory "$results\fullkit" --logger "trx;LogFileName=fullkit.trx"
+          dotnet build "20_SOURCES/200. Tests/Dreamine.FullKit.Tests/Dreamine.FullKit.Tests.csproj" --no-restore --configuration Release -m:1 --verbosity minimal
           dotnet test "20_SOURCES/200. Tests/Dreamine.FullKit.Wpf.Tests/Dreamine.FullKit.Wpf.Tests.csproj" --no-restore --configuration Release -m:1 --verbosity minimal --collect:"XPlat Code Coverage" --settings $settings --results-directory "$results\fullkit-wpf" --logger "trx;LogFileName=fullkit-wpf.trx"
           dotnet test "20_SOURCES/200. Tests/UI.WinForms.Tests/Dreamine.UI.WinForms.Tests.csproj" --no-restore --configuration Release -m:1 --verbosity minimal --collect:"XPlat Code Coverage" --settings $settings --results-directory "$results\ui-winforms" --logger "trx;LogFileName=ui-winforms.trx"
           dotnet test "20_SOURCES/200. Tests/UI.Blazor.Tests/Dreamine.UI.Blazor.Tests.csproj" --no-restore --configuration Release -m:1 --verbosity minimal --collect:"XPlat Code Coverage" --settings $settings --results-directory "$results\ui-blazor" --logger "trx;LogFileName=ui-blazor.trx"
@@ -259,6 +374,7 @@ jobs:
 
       - name: Build representative samples
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           dotnet build "20_SOURCES/998. DEMO/000. Sample/010. Wpfs/SampleCore/SampleCore.csproj" --no-restore --configuration Release -m:1 --verbosity minimal
           dotnet build "20_SOURCES/998. DEMO/000. Sample/050. CrossUi/SampleCrossUi.Wpf/SampleCrossUi.Wpf.csproj" --no-restore --configuration Release -m:1 --verbosity minimal
           dotnet build "20_SOURCES/000. Project/010. App/Dreamine.Web/Dreamine.Web.csproj" --no-restore --configuration Release -m:1 --verbosity minimal
@@ -272,10 +388,47 @@ jobs:
           dotnet build "20_SOURCES/000. Project/010. App/WeddingThankYou/WeddingThankYou.csproj" --no-restore --configuration Release -m:1 --verbosity minimal
           dotnet build "20_SOURCES/000. Project/010. App/Wedding.Layouts.Editor.Wpf/Wedding.Layouts.Editor.Wpf.csproj" --no-restore --configuration Release -m:1 --verbosity minimal
 
+      - name: Set up Python for LinkML and SHACL
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13.3'
+      - name: Set up Node for the repository graph
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Rebuild verified bilingual repository evidence
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tools = Join-Path $env:RUNNER_TEMP 'ontology'
+          $zip = Join-Path $env:RUNNER_TEMP 'doxy.zip'
+          $doxy = Join-Path $env:RUNNER_TEMP 'doxy'
+          Invoke-WebRequest 'https://github.com/doxygen/doxygen/releases/download/Release_1_17_0/doxygen-1.17.0.windows.x64.bin.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '94594407c4cbca3049d76aacbb05d4a6f7d0f4e93c0de410b825d25ca5621c83') {
+            throw 'Doxygen checksum mismatch.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $doxy
+          $env:DOXYGEN_EXE = (Get-ChildItem -Path $doxy -Recurse -Filter doxygen.exe -File | Select-Object -First 1).FullName
+          python -m venv $tools
+          & "$tools/Scripts/python.exe" -m pip install --disable-pip-version-check -r ./50_SETUP/Ontology/requirements.txt
+          ./50_SETUP/UnderstandAnything/Build-RepositoryEvidence.ps1 -VirtualEnvironment $tools
+
+      - name: Verify the full test suite including generated evidence
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $settings = ".github/coverlet.runsettings"
+          $results = Join-Path $env:RUNNER_TEMP "TestResults"
+          dotnet test "20_SOURCES/200. Tests/Dreamine.FullKit.Tests/Dreamine.FullKit.Tests.csproj" --no-restore --configuration Release -m:1 --verbosity minimal --no-build --collect:"XPlat Code Coverage" --settings $settings --results-directory "$results\fullkit" --logger "trx;LogFileName=fullkit.trx"
+
       - name: End SonarCloud analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         if: >-
           success() &&
-          env.SONAR_TOKEN != '' &&
+          env.HAS_SONAR == 'true' &&
           (github.ref == 'refs/heads/main' ||
            (github.event_name == 'pull_request' &&
             github.actor != 'dependabot[bot]' &&
@@ -286,79 +439,160 @@ jobs:
           & $scanner end "/d:sonar.token=$env:SONAR_TOKEN"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-  publish-nuget:
-    name: Publish NuGet packages
-    runs-on: windows-2025
-    needs: build-and-test
-    if: startsWith(github.ref, 'refs/tags/v')
-
-    permissions:
-      id-token: write  # OIDC token for NuGet.org Trusted Publishing
-      contents: read
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Retain test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          submodules: false
+          name: fullkit-results-${{ github.run_attempt }}
+          path: |
+            .ua/ontology/manifest.json
+            .ua/ontology/architecture-validation.json
+            .ua/ontology/linkml-shacl-validation.json
+            ${{ runner.temp }}/TestResults/**/*.trx
+            ${{ runner.temp }}/TestResults/**/coverage.opencover.xml
+            ${{ runner.temp }}/TestResults/pester.xml
+            ${{ runner.temp }}/TestResults/release-tests.xml
+            ${{ runner.temp }}/TestResults/release-coverage.xml
+          retention-days: 14
+          if-no-files-found: warn
 
-      - name: Enable Git long paths
-        run: git config --global core.longpaths true
-
-      - name: Checkout submodules
+  eligibility:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'CodeMaru-Dreamine/Dreamine.MVVM.FullKit'
+    name: Verify selection, merge, CI, Sonar and public dependencies
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      directory: ${{ steps.check.outputs.directory }}
+      artifact: ${{ steps.check.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/nuget
+      - id: check
         shell: pwsh
-        run: |
-          $modules = @()
-          $current = @{}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./.github/nuget/Confirm-Release.ps1
 
-          foreach ($line in Get-Content ".gitmodules") {
-            if ($line -match '^\[submodule "(.+)"\]') {
-              if ($current.Path -and $current.Url) {
-                $modules += [pscustomobject]$current
-              }
-              $current = @{}
-            }
-            elseif ($line -match '^\s*path = (.+)$') {
-              $current.Path = $Matches[1].Trim()
-            }
-            elseif ($line -match '^\s*url = (.+)$') {
-              $current.Url = $Matches[1].Trim()
-            }
-          }
-
-          if ($current.Path -and $current.Url) {
-            $modules += [pscustomobject]$current
-          }
-
-          foreach ($module in $modules) {
-            $treeLine = git ls-tree HEAD -- "$($module.Path)"
-            if ($treeLine -notmatch '^160000\s+commit\s+([0-9a-f]+)\s+') {
-              throw "Could not find gitlink SHA for $($module.Path)"
-            }
-
-            $sha = $Matches[1]
-            Write-Host "Checking out $($module.Path) at $sha"
-            New-Item -ItemType Directory -Force -Path (Split-Path $module.Path) | Out-Null
-            git clone --no-checkout "$($module.Url)" "$($module.Path)"
-            git -C "$($module.Path)" checkout "$sha"
-          }
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+  prepare:
+    needs: eligibility
+    if: inputs.operation == 'prepare'
+    name: Pack and consume one exact library revision
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      LIBRARY: src/${{ needs.eligibility.outputs.directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: pipeline
+          persist-credentials: false
+          sparse-checkout: .github/nuget
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: CodeMaru-Dreamine/${{ inputs.package }}
+          path: ${{ env.LIBRARY }}
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
+            8.0.428
+            9.0.315
+            10.0.405
+      - name: Prepare locked dependencies, build all targets and validate package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @{ sdk = @{ version = '10.0.405'; rollForward = 'disable' } } | ConvertTo-Json | Set-Content global.json
+          ./pipeline/.github/nuget/Checkout-Dependencies.ps1 -Package $env:PACKAGE_ID -Source $env:LIBRARY
+          ./pipeline/.github/nuget/Pack-Candidate.ps1 -Source $env:LIBRARY -Folder candidate -Package $env:PACKAGE_ID -Version $env:PACKAGE_VERSION -Revision $env:MERGE_SHA
+          foreach ($sdk in 8, 9, 10) {
+            ./pipeline/.github/nuget/Test-Consumer.ps1 -Package $env:PACKAGE_ID -Version $env:PACKAGE_VERSION -Sdk $sdk -Feed candidate -Work "$env:RUNNER_TEMP/consume-$sdk"
+          }
+          Get-ChildItem candidate -File | Get-FileHash -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash)  $(Split-Path $_.Path -Leaf)  " >> $env:GITHUB_STEP_SUMMARY
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ inputs.package }}-${{ inputs.version }}-${{ inputs.revision }}
+          path: candidate/
+          retention-days: 7
+          if-no-files-found: error
 
+  verify:
+    needs: eligibility
+    if: inputs.operation == 'publish'
+    name: Recheck immutable contents without OIDC privileges
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/nuget
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run }}
+          artifact-ids: ${{ needs.eligibility.outputs.artifact }}
+          merge-multiple: true
+          path: candidate
+      - shell: pwsh
+        run: ./.github/nuget/Confirm-Contents.ps1 -Folder candidate -Package $env:PACKAGE_ID -Version $env:PACKAGE_VERSION -Revision $env:MERGE_SHA
+
+  publish-nuget:
+    needs: [eligibility, verify]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.operation == 'publish' && github.repository == 'CodeMaru-Dreamine/Dreamine.MVVM.FullKit'
+    name: Publish the verified package via trusted publishing
+    runs-on: windows-2025
+    timeout-minutes: 10
+    concurrency:
+      group: nuget-${{ inputs.package }}-${{ inputs.version }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run }}
+          artifact-ids: ${{ needs.eligibility.outputs.artifact }}
+          merge-multiple: true
+          path: candidate
+      - name: Verify approved bytes on the publishing runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = "candidate/$env:PACKAGE_ID.$env:PACKAGE_VERSION"
+          $files = @(Get-ChildItem -LiteralPath candidate -Force)
+          if ($files.Count -ne (1 + [int][bool]$env:SYMBOL_HASH)) { throw 'Unexpected files.' }
+          if ((Get-FileHash -LiteralPath "$base.nupkg").Hash -ne $env:PACKAGE_HASH) { throw 'Package digest mismatch.' }
+          if ($env:SYMBOL_HASH -and (Get-FileHash -LiteralPath "$base.snupkg").Hash -ne $env:SYMBOL_HASH) { throw 'Symbols digest mismatch.' }
+          $index = "https://api.nuget.org/v3-flatcontainer/$($env:PACKAGE_ID.ToLowerInvariant())/index.json"
+          if ((Invoke-RestMethod $index).versions -contains $env:PACKAGE_VERSION) { throw 'Version already indexed.' }
       - name: Login to NuGet.org (Trusted Publishing)
         id: nuget-login
         uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           user: minsujang
-
-      - name: Build and push all packages
-        shell: cmd
+      - name: Push one package and its verified symbols
+        shell: pwsh
         env:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
-        working-directory: 20_SOURCES/100. Library
-        run: call "NuGet.Org Push.bat"
+        run: |
+          if (!$env:NUGET_API_KEY) { throw 'Missing short-lived credential.' }
+          dotnet nuget push "candidate/$env:PACKAGE_ID.$env:PACKAGE_VERSION.nupkg" --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_API_KEY
+          if ($LASTEXITCODE) { throw 'Push failed. Check the public index before any further action.' }

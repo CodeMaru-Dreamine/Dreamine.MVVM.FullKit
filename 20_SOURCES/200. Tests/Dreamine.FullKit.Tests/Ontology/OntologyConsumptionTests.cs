@@ -1,7 +1,10 @@
 using DreamineWeb.Ontology.Application;
 using DreamineWeb.Ontology.Domain;
 using DreamineWeb.Ontology.Infrastructure;
+using System.IO.Compression;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -364,6 +367,60 @@ public sealed class OntologyConsumptionTests
             Assert.True(shape.NegativeFixtureRejected);
             Assert.True(shape.FixtureTestPassed);
         });
+    }
+
+    /// <summary>Exact API names precede longer substring matches, even on a single-item page.</summary>
+    [Fact]
+    public async Task SearchNodes_PrioritizesExactNameBeforePaging()
+    {
+        await using TemporaryOntologyFixture fixture = await TemporaryOntologyFixture.CreateAsync();
+        string path = Path.Combine(fixture.DirectoryPath, "instances.json");
+        string json = await File.ReadAllTextAsync(path);
+        await File.WriteAllTextAsync(path, json.Replace("FallbackKind", "AsyncCorrectedContract", StringComparison.Ordinal));
+        JsonOntologyRepository repository = fixture.CreateRepository();
+        OntologyQuery query = new("correctedcontract");
+        OntologyPage<OntologyNode> first = await repository.SearchNodesAsync(query, 1, 1, CancellationToken.None);
+        OntologyPage<OntologyNode> second = await repository.SearchNodesAsync(query, 2, 1, CancellationToken.None);
+        Assert.Equal(2, first.TotalCount);
+        Assert.Equal("CorrectedContract", Assert.Single(first.Items).CanonicalName);
+        Assert.Equal("AsyncCorrectedContract", Assert.Single(second.Items).CanonicalName);
+    }
+
+    /// <summary>Verifies that offline JSON, compressed and changed inputs share the same content contract.</summary>
+    [Fact]
+    public async Task RuntimeArchive_VerifiesContentHash_AndRefreshesOnRawReplacement()
+    {
+        await using TemporaryOntologyFixture fixture = await TemporaryOntologyFixture.CreateAsync();
+        JsonOntologyRepository repository = fixture.CreateRepository();
+        string original = (await repository.GetValidationDataAsync(CancellationToken.None)).ContentHash;
+        string path = Path.Combine(fixture.DirectoryPath, "instances.json");
+        string archive = path + ".gz";
+        string json = await File.ReadAllTextAsync(path);
+        await using (FileStream file = File.Create(archive))
+        await using (var compressed = new GZipStream(file, CompressionMode.Compress))
+            await compressed.WriteAsync(Encoding.UTF8.GetBytes(json));
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-2));
+
+        // A well-formed archive without a matching content digest must never replace a good cache entry.
+        await Assert.ThrowsAsync<InvalidDataException>(() => repository.GetFacetsAsync(CancellationToken.None));
+        string metadata = Path.Combine(fixture.DirectoryPath, "manifest.json");
+        JsonNode manifest = JsonNode.Parse(await File.ReadAllTextAsync(metadata))!;
+        manifest["instancesSha256"] = original;
+        await File.WriteAllTextAsync(metadata, manifest.ToJsonString());
+        Assert.Equal(original, (await repository.GetValidationDataAsync(CancellationToken.None)).ContentHash);
+        OntologyLoadMetrics compressedMetrics = await repository.GetLoadMetricsAsync(CancellationToken.None);
+        Assert.Equal(2, compressedMetrics.ReloadCount);
+        Assert.Equal(Directory.GetFiles(fixture.DirectoryPath).Where(name => name != path)
+            .Sum(name => new FileInfo(name).Length), compressedMetrics.SourceBytes);
+
+        await File.WriteAllTextAsync(path, json.Replace("CorrectedContract", "NewContract", StringComparison.Ordinal));
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
+        Assert.Equal("NewContract", (await repository.GetNodeAsync("urn:test:corrected", CancellationToken.None))?.CanonicalName);
+        File.Delete(path);
+        Assert.Equal("CorrectedContract", (await repository.GetNodeAsync("urn:test:corrected", CancellationToken.None))?.CanonicalName);
+        Assert.Equal(4, (await repository.GetLoadMetricsAsync(CancellationToken.None)).ReloadCount);
+        await File.WriteAllTextAsync(archive, "truncated");
+        await Assert.ThrowsAsync<InvalidDataException>(() => repository.GetFacetsAsync(CancellationToken.None));
     }
 
     [Fact]

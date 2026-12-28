@@ -225,9 +225,14 @@ const convertNode = (node, source = 'generated_graph') => {
   if (en?.name && en.name !== node.name) labels.push({ '@type': 'LocalizedText', language: 'en', text: en.name });
   else labels.push({ '@type': 'LocalizedText', language: 'en', text: node.name });
   const summaries = [];
-  if (node.summary) summaries.push({ '@type': 'LocalizedText', language: 'ko', text: node.summary });
-  summaries.push({ '@type': 'LocalizedText', language: 'en',
-    text: usableEnglish(en?.summary) ? en.summary : englishSummaryFallback(node, elementType, project) });
+  // An XML summary can contain just a sentence, without the searchable type name.
+  const qualify = summary => node.type === 'class' && !summary.includes(node.name)
+    ? `${node.name} (${elementType}) — ${summary}` : summary;
+  if (node.summary && containsHangul(node.summary)) {
+    summaries.push({ '@type': 'LocalizedText', language: 'ko', text: qualify(node.summary) });
+  }
+  const english = usableEnglish(en?.summary) ? en.summary : englishSummaryFallback(node, elementType, project);
+  if (usableEnglish(english)) summaries.push({ '@type': 'LocalizedText', language: 'en', text: qualify(english) });
   const lineRange = node.lineRange || [];
   return Object.fromEntries(Object.entries({
     '@type': [elementType, ...(ancestorTypes[elementType] || []), 'owl:NamedIndividual'],
@@ -552,6 +557,11 @@ const ensurePartialMethod = method => {
     && (!node.lineRange || (method.line >= node.lineRange[0] && method.line <= node.lineRange[1])));
   if (graphNode) {
     const stableId = stableByGraphId.get(graphNode.id);
+    const element = elementByStableId.get(stableId);
+    if (!element) throw new Error(`Partial method has no ontology element: ${key}`);
+    element.partialClassification = method.classification;
+    element.generatorAttribute = clean(method.generatorAttribute);
+    element.forwardTargetName = clean(method.forwardTargetName);
     partialStableByKey.set(key, stableId);
     const ownerStableId = stableForType(method.path, method.containingTypeQualifiedName);
     addEvidenceRelation('contains', ownerStableId, stableId,
@@ -732,6 +742,11 @@ for (const method of (sourceDeclarationAudit.partialMethods || []).filter(item =
   addEvidenceRelation('forwardsTo', sourceMethodStableId, targetMethodStableId,
     `${method.path}:${method.line}:[DreamineCommand("Event.${method.forwardTargetName}")]`);
   addDirectAssertion(targetMethodStableId, 'declaredIn', ensureSourceFile(binding.componentPath));
+}
+
+const forwardingTargets = allElements.filter(element => element.forwardTargetName).length;
+if (forwardingTargets !== eventPattern.forwardingDeclarations || eventPattern.unresolvedForwardings.length) {
+  throw new Error(`Event forwarding coverage incomplete: ${eventPattern.resolvedForwardings} resolved, ${forwardingTargets} targets, ${eventPattern.forwardingDeclarations} declarations.`);
 }
 
 for (const element of codeElements) {

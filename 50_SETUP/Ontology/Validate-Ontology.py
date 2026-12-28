@@ -27,8 +27,8 @@ def main() -> int:
     )
     violation_count = sum(1 for _ in report_graph.subjects(RDF.type, SH.ValidationResult))
     result = {
-        "data": str(data_path),
-        "shapes": str(shapes_path),
+        "data": data_path.name,
+        "shapes": shapes_path.name,
         "dataTriples": len(data_graph),
         "shapeTriples": len(shapes_graph),
         "conforms": bool(conforms),
