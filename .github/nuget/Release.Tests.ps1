@@ -123,6 +123,38 @@ Describe 'Single-package release contract' {
         }
     }
 
+    It 'preserves absent, empty and set process variables after SDK selection fails' -Tag 'Cache' {
+        function Get-MismatchedSdkVersion { '0.0.0' }
+        $oldPackages = $env:NUGET_PACKAGES
+        $oldCache = $env:NUGET_HTTP_CACHE_PATH
+        $oldScratch = $env:NUGET_SCRATCH
+        $oldHome = $env:DOTNET_CLI_HOME
+        $location = $PWD.Path
+        try {
+            $env:NUGET_PACKAGES = $null
+            $env:NUGET_HTTP_CACHE_PATH = ''
+            $empty = $env:NUGET_HTTP_CACHE_PATH
+            $env:NUGET_SCRATCH = "$TestDrive/prior"
+            $env:DOTNET_CLI_HOME = $null
+            $probe = @{
+                Package = $package; Version = $version; Sdk = 10
+                Work = "$TestDrive/failed consumer"; DotNet = 'Get-MismatchedSdkVersion'
+            }
+            { & "$PSScriptRoot/Test-Consumer.ps1" @probe } | Should -Throw '*SDK 10 was not selected*'
+            $env:NUGET_PACKAGES | Should -BeExactly $null
+            $env:NUGET_HTTP_CACHE_PATH | Should -BeExactly $empty
+            $env:NUGET_SCRATCH | Should -BeExactly "$TestDrive/prior"
+            $env:DOTNET_CLI_HOME | Should -BeExactly $null
+            $PWD.Path | Should -BeExactly $location
+        }
+        finally {
+            $env:NUGET_PACKAGES = $oldPackages
+            $env:NUGET_HTTP_CACHE_PATH = $oldCache
+            $env:NUGET_SCRATCH = $oldScratch
+            $env:DOTNET_CLI_HOME = $oldHome
+        }
+    }
+
     It 'resolves an exact public sibling and rejects a second checkout in that directory' {
         $source = New-Item -ItemType Directory "$TestDrive/src/Hybrid.Wpf"
         $config = New-Item -ItemType Directory "$source/.github"

@@ -145,5 +145,13 @@ internal partial class Probe $head
 }
 finally {
     Pop-Location
-    foreach ($key in $state.Keys) { [Environment]::SetEnvironmentVariable($key, $state[$key], 'Process') }
+    foreach ($key in $state.Keys) {
+        # Passing PowerShell $null to a .NET string parameter can leave an empty variable.
+        if ($null -eq $state[$key]) {
+            [Environment]::SetEnvironmentVariable($key, [NullString]::Value, 'Process')
+        }
+        else {
+            [Environment]::SetEnvironmentVariable($key, $state[$key], 'Process')
+        }
+    }
 }
