@@ -34,8 +34,9 @@ internal static class Program
         DMContainer.Register<LightBulbEvent>();
         DMContainer.Register<LightBulbViewModel>();
 
-        var counterVm = DMContainer.Resolve<CounterViewModel>();
-        var lightBulbVm = DMContainer.Resolve<LightBulbViewModel>();
-        Application.Run(new MainForm(counterVm, lightBulbVm));
+        using var counterVm = DMContainer.Resolve<CounterViewModel>();
+        using var lightBulbVm = DMContainer.Resolve<LightBulbViewModel>();
+        using var main = new MainForm(counterVm, lightBulbVm);
+        Application.Run(main);
     }
 }

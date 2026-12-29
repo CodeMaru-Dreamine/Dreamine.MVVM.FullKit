@@ -54,6 +54,8 @@ public class MainViewModel : ViewModelBase
     /// \endif
     /// </summary>
     private string? _currentPageName;
+    private readonly (string Content, object ViewModel)[] _pages;
+    private bool _detached;
 
     /// <summary>
     /// \if KO
@@ -98,18 +100,13 @@ public class MainViewModel : ViewModelBase
     public MainViewModel(CounterViewModel counterVm, LightBulbViewModel lightBulbVm, ControlsViewModel controlsVm, PopupViewModel popupVm)
     {
         // 탭 이름과 전환할 ViewModel을 한 곳에 모아 데이터 기반으로 NavButtons를 생성한다.
-        var pages = new (string Content, object ViewModel)[]
+        var pages = _pages = new (string Content, object ViewModel)[]
         {
             ("Counter", counterVm),
             ("Light Bulb", lightBulbVm),
             ("Controls", controlsVm),
             ("Popup", popupVm),
         };
-
-        // ViewSwitcher.NotifyShown/NotifyHidden 데모: 탭이 전환될 때마다 해당 ViewModel이
-        // IActivatable/IVisibilityAware를 구현하면 Activate/Deactivate, OnShown/OnHidden이 호출된다.
-        foreach (var page in pages)
-            ViewSwitcher.RegisterViewModel(page.Content, page.ViewModel);
 
         for (int i = 0; i < pages.Length; i++)
         {
@@ -125,7 +122,28 @@ public class MainViewModel : ViewModelBase
                 isSelected: index == 0));
         }
 
-        SwitchTo(pages[0].Content, pages[0].ViewModel, 0);
+        try
+        {
+            // ViewSwitcher.NotifyShown/NotifyHidden 데모: 탭이 전환될 때마다 해당 ViewModel이
+            // IActivatable/IVisibilityAware를 구현하면 Activate/Deactivate, OnShown/OnHidden이 호출된다.
+            foreach (var page in pages)
+                ViewSwitcher.RegisterViewModel(page.Content, page.ViewModel);
+            SwitchTo(pages[0].Content, pages[0].ViewModel, 0);
+        }
+        catch
+        {
+            Detach();
+            throw;
+        }
+    }
+
+    // The app's container owns the pages. This screen owns only its registrations.
+    internal void Detach()
+    {
+        if (_detached) return;
+        _detached = true;
+        foreach (var page in _pages)
+            ViewSwitcher.UnregisterViewModel(page.Content, page.ViewModel);
     }
 
     /// <summary>
@@ -162,6 +180,7 @@ public class MainViewModel : ViewModelBase
     /// </param>
     private void SwitchTo(string name, object vm, int index)
     {
+        if (_detached) return;
         if (_currentPageName != null)
             ViewSwitcher.NotifyHidden(_currentPageName);
 
