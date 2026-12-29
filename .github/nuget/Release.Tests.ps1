@@ -160,6 +160,79 @@ Describe 'Single-package release contract' {
         }
     }
 
+    It 'builds an isolated restore plan for each listed package and restores state after a restore error' {
+        function Invoke-RejectedRestore {
+            if ($args[0] -ceq '--version') {
+                dotnet --version
+                return
+            }
+            $args[0] | Should -BeExactly 'restore'
+            $args[1] | Should -BeExactly 'app/Consumer.csproj'
+            $args | Should -Contain '--configfile'
+            $args | Should -Contain '--no-http-cache'
+            throw 'Intentional restore failure.'
+        }
+
+        $base = $PWD.Path
+        $oldCache = $env:NUGET_PACKAGES
+        $feed = New-Item -ItemType Directory "$TestDrive/feeds & archives"
+        foreach ($id in $policy.Keys) {
+            $entry = $policy[$id]
+            $work = "$TestDrive/plan/$id"
+            $options = @{
+                Package = $id; Version = $entry.version; Sdk = 10; Feed = $feed.FullName
+                Work = $work; DotNet = 'Invoke-RejectedRestore'
+            }
+            { & "$PSScriptRoot/Test-Consumer.ps1" @options } | Should -Throw '*Intentional restore failure*'
+            $PWD.Path | Should -BeExactly $base
+            $env:NUGET_PACKAGES | Should -BeExactly $oldCache
+            $project = [xml](Get-Content -LiteralPath "$work/app/Consumer.csproj" -Raw)
+            $refs = @($project.Project.ItemGroup.PackageReference)
+            $selected = @($refs | Where-Object Include -CEQ $id)
+            $selected.Count | Should -Be 1
+            $selected[0].Version | Should -BeExactly "[$($entry.version)]"
+            $config = [xml](Get-Content -LiteralPath "$work/NuGet.Config" -Raw)
+            $config.configuration.packageSources.add[0].value | Should -BeExactly $feed.FullName
+            $settings = $project.Project.PropertyGroup
+            $app = Get-Content -LiteralPath "$work/app/Program.cs" -Raw
+            $app.Contains($id) | Should -BeTrue
+            switch ($entry.kind) {
+                'portable' {
+                    $settings.TargetFrameworks | Should -BeExactly 'net10.0;netstandard2.1'
+                    $refs.Count | Should -Be 1
+                }
+                'desktop' {
+                    $settings.TargetFrameworks | Should -BeExactly 'net10.0-windows'
+                    $settings.UseWPF | Should -BeExactly 'true'
+                    $refs.Count | Should -Be 1
+                }
+                'analyzer' {
+                    $settings.TargetFrameworks | Should -BeExactly 'net10.0'
+                    $refs.Count | Should -Be 3
+                    $refs.Include | Should -Contain 'Dreamine.MVVM.Attributes'
+                    $refs.Include | Should -Contain 'Dreamine.MVVM.ViewModels'
+                    $app | Should -Match 'DreamineProperty'
+                    $app | Should -Match 'probe\.Score'
+                }
+            }
+        }
+    }
+
+    It 'uses the selected central package versions without overwriting an existing parent' {
+        $root = New-Item -ItemType Directory "$TestDrive/central/Interfaces"
+        $file = "$root/Directory.Packages.props"
+        '<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup></Project>' |
+            Set-Content -LiteralPath $file
+        $parent = "$TestDrive/central/Directory.Packages.props"
+        $checkout = "$PSScriptRoot/Checkout-Dependencies.ps1"
+        & $checkout -Source $root.FullName -Package $package
+        $hash = (Get-FileHash -LiteralPath $file).Hash
+        (Get-FileHash -LiteralPath $parent).Hash | Should -BeExactly $hash
+        '<Project/>' | Set-Content -LiteralPath $file
+        & $checkout -Source $root.FullName -Package $package
+        (Get-FileHash -LiteralPath $parent).Hash | Should -BeExactly $hash
+    }
+
     It 'resolves an exact public sibling and rejects a second checkout in that directory' {
         $source = New-Item -ItemType Directory "$TestDrive/src/Hybrid.Wpf"
         $config = New-Item -ItemType Directory "$source/.github"
@@ -227,6 +300,52 @@ Describe 'Single-package release contract' {
         $env:SYMBOL_HASH = (Get-FileHash "$feed/$package.$version.snupkg").Hash
         $inspect = "$PSScriptRoot/Confirm-Contents.ps1"
         & $inspect $feed $package $version $revision
+        # Modify fresh local copies of the actual package and symbols. Check each reason independently.
+        $env:OPERATION = 'prepare'
+        foreach ($case in 'unexpected', 'privacy', 'floor', 'symbols') {
+            $copy = "$TestDrive/check-$case"
+            Copy-Item -LiteralPath $feed -Destination $copy -Recurse
+            $extension = if ($case -eq 'symbols') { 'snupkg' } else { 'nupkg' }
+            $archive = [IO.Compression.ZipFile]::Open("$copy/$package.$version.$extension", 'Update')
+            try {
+                if ($case -eq 'unexpected') {
+                    [void]$archive.CreateEntry('unlisted.txt')
+                    $reason = '*Unapproved payload*'
+                }
+                elseif ($case -eq 'privacy') {
+                    $writer = [IO.StreamWriter]::new($archive.GetEntry('README.md').Open())
+                    try { $writer.Write('/home/example/localfile') } finally { $writer.Dispose() }
+                    $reason = '*personal path*'
+                }
+                else {
+                    $entry = $archive.GetEntry("$package.nuspec")
+                    $reader = [IO.StreamReader]::new($entry.Open())
+                    try { $data = [xml]$reader.ReadToEnd() } finally { $reader.Dispose() }
+                    $metadata = $data.package.metadata
+                    if ($case -eq 'symbols') {
+                        $metadata.repository.commit = '0' * 40
+                        $reason = '*Mismatched symbols*'
+                    }
+                    else {
+                        $group = @($metadata.dependencies.group)[0]
+                        $item = $data.CreateElement('dependency', $group.NamespaceURI)
+                        $item.SetAttribute('id', 'Unexpected.Dependency')
+                        $item.SetAttribute('version', '1.0.0')
+                        [void]$group.AppendChild($item)
+                        $reason = '*Unexpected dependency floor*'
+                    }
+                    $stream = $entry.Open()
+                    try {
+                        $stream.SetLength(0)
+                        $data.Save($stream)
+                    }
+                    finally { $stream.Dispose() }
+                }
+            }
+            finally { $archive.Dispose() }
+            { & $inspect $copy $package $version $revision } | Should -Throw $reason
+        }
+        $env:OPERATION = 'publish'
         $env:PACKAGE_HASH = '0' * 64
         { & $inspect $feed $package $version $revision } | Should -Throw '*checksum mismatch*'
         { & $inspect $feed $package $version ('a' * 40) } | Should -Throw '*source revision*'
