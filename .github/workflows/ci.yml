@@ -201,6 +201,10 @@ jobs:
             --version "$env:SONAR_SCANNER_VERSION"
 
       - name: Restore test projects
+        env:
+          NuGetAudit: "true"
+          NuGetAuditMode: all
+          WarningsAsErrors: "NU1901;NU1902;NU1903;NU1904"
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           dotnet restore "20_SOURCES/200. Tests/Dreamine.FullKit.Tests/Dreamine.FullKit.Tests.csproj"
@@ -403,6 +407,10 @@ jobs:
           package-manager-cache: false
 
       - name: Rebuild verified bilingual repository evidence
+        env:
+          NuGetAudit: "true"
+          NuGetAuditMode: all
+          WarningsAsErrors: "NU1901;NU1902;NU1903;NU1904"
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
