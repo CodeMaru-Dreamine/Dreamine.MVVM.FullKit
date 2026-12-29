@@ -5,10 +5,10 @@ Describe 'Playback recovery and crop overlay' {
             'manifest', 'level', 'fragment', 'visibility', 'play-policy',
             'destroy-before-replay', 'failed-restart')
         foreach ($app in 'DreamineVMS.Web', 'DreamineVMS') {
-            $event = if ($app -eq 'DreamineVMS.Web') { 'stalled' } else { 'waiting' }
+            $expectedEvent = if ($app -eq 'DreamineVMS.Web') { 'stalled' } else { 'waiting' }
             $outcomes = @($rows | Where-Object app -EQ $app)
             $outcomes.Count | Should -Be ($expected.Count + 1)
-            Compare-Object ($expected + $event) $outcomes.name | Should -BeNullOrEmpty
+            Compare-Object ($expected + $expectedEvent) $outcomes.name | Should -BeNullOrEmpty
         }
         $grid = @($rows | Where-Object app -EQ 'WeddingPlatform.Web')
         $grid.Count | Should -Be 1
