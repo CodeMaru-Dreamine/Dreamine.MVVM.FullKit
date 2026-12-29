@@ -91,7 +91,8 @@ const cases = [
     ['visibility', () => document.dispatchEvent(new Event('visibilitychange'))]
 ];
 
-async function verify(api, name, action, policyRejection = false) {
+async function test(name, action, policyRejection = false) {
+    const api = window.dreamineVmsHls;
     replaceVideo();
     const start = failures.length;
     ready = 4;
@@ -123,10 +124,31 @@ async function verify(api, name, action, policyRejection = false) {
     report.push({ app, name, pass, attempts, warnings, rejected, recovered, disposed });
 }
 
-async function run() {
+async function testDeferredPlayback(restartFails) {
     const api = window.dreamineVmsHls;
-    for (const [name, action] of cases) await verify(api, name, action);
-    await verify(api, 'play-policy', () => fire('suspend'), true);
+    const name = restartFails ? 'failed-restart' : 'destroy-before-replay';
+    replaceVideo();
+    ready = 4;
+    paused = false;
+    deferred = null;
+    await api.init(video.id, stream);
+    played = 0;
+    rejectLoad = restartFails;
+    tick(stagnant);
+    const pending = deferred;
+    api.destroy(video.id);
+    rejectLoad = false;
+    if (pending) pending();
+    await new Promise(resolve => timer(resolve, 40));
+    const pass = restartFails ? played === 1 && !pending : Boolean(pending) && played === 0;
+    report.push({ app, name, pass, played, scheduled: Boolean(pending) });
+}
+
+async function run() {
+    for (const [name, action] of cases) await test(name, action);
+    await test('play-policy', () => fire('suspend'), true);
+    await testDeferredPlayback(false);
+    await testDeferredPlayback(true);
     if (web) {
         const style = getComputedStyle(document.querySelector('.w-hero-crop-editor__selection'));
         const image = style.backgroundImage;

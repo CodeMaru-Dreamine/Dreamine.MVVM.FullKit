@@ -138,7 +138,7 @@ jobs:
           if ((dotnet --version) -ne '10.0.405') { throw 'Expected stable SDK 10.0.405.' }
           if ($env:GITHUB_REF -eq 'refs/heads/main' -and $env:HAS_SONAR -ne 'true') { throw 'Required Sonar analysis is unavailable.' }
 
-      - name: Test release policy, package contracts and clean consumer
+      - name: Test package contracts, consumers and browser recovery
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -155,10 +155,11 @@ jobs:
           $results = Join-Path $env:RUNNER_TEMP TestResults
           $null = New-Item -Path $results -ItemType Directory -Force
           $config = New-PesterConfiguration
-          $config.Run.Path = './.github/nuget/Release.Tests.ps1'
+          $browser = './20_SOURCES/200. Tests/Browser.Tests'
+          $config.Run.Path = @('./.github/nuget/Release.Tests.ps1', "$browser/Playback.Tests.ps1")
           $config.Run.PassThru = $true
           $config.CodeCoverage.Enabled = $true
-          $config.CodeCoverage.Path = './.github/nuget/*.ps1'
+          $config.CodeCoverage.Path = @('./.github/nuget/*.ps1', "$browser/*.ps1")
           $config.CodeCoverage.ExcludeTests = $false
           $config.CodeCoverage.OutputPath = "$results/pester.xml"
           $config.TestResult.Enabled = $true
@@ -168,7 +169,7 @@ jobs:
           $coverage = $result.CodeCoverage
           $commands = @($coverage.CommandsExecuted) + @($coverage.CommandsMissed)
           $files = @($commands | Group-Object File)
-          $expected = @(Get-ChildItem .github/nuget/*.ps1)
+          $expected = @(Get-ChildItem -Path $config.CodeCoverage.Path.Value -File)
           if ($files.Count -ne $expected.Count) { throw 'Incomplete PowerShell measurement.' }
           $doc = [xml]'<coverage version="1"/>'
           foreach ($file in $files) {
@@ -372,10 +373,6 @@ jobs:
           dotnet test "20_SOURCES/200. Tests/UI.Blazor.Tests/Dreamine.UI.Blazor.Tests.csproj" --no-restore --configuration Release -m:1 --verbosity minimal --collect:"XPlat Code Coverage" --settings $settings --results-directory "$results\ui-blazor" --logger "trx;LogFileName=ui-blazor.trx"
           dotnet test "20_SOURCES/200. Tests/Wedding.Layouts.Contracts.Tests/Wedding.Layouts.Contracts.Tests.csproj" --no-restore --configuration Release -m:1 --verbosity minimal --collect:"XPlat Code Coverage" --settings $settings --results-directory "$results\wedding-contracts" --logger "trx;LogFileName=wedding-contracts.trx"
           dotnet test "20_SOURCES/200. Tests/WeddingPlatform.LayoutWorkflow.Tests/WeddingPlatform.LayoutWorkflow.Tests.csproj" --no-restore --configuration Release -m:1 --verbosity minimal --collect:"XPlat Code Coverage" --settings $settings --results-directory "$results\wedding-workflow" --logger "trx;LogFileName=wedding-workflow.trx"
-
-      - name: Test camera recovery and crop overlay in a headless browser
-        shell: pwsh
-        run: "& './20_SOURCES/200. Tests/Browser.Tests/Test-Browser.ps1'"
 
       - name: Run wedding layout pipeline smoke test
         run: dotnet run --project "20_SOURCES/200. Tests/Wedding.Layouts.PipelineSmoke/Wedding.Layouts.PipelineSmoke.csproj" --no-restore --configuration Release

@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
     "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe") |
     Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-if (!$chrome) { throw 'Chrome or Edge required for browser regression tests.' }
+if (-not $chrome) { throw 'Chrome or Edge required for browser regression tests.' }
 $page = [Uri]::new((Join-Path $PSScriptRoot 'Playback.test.html'))
 $failed = 0
 foreach ($mode in 'web','desktop') {
@@ -29,7 +29,7 @@ foreach ($mode in 'web','desktop') {
         try {
             $output = $process.StandardOutput.ReadToEndAsync()
             $diagnostics = $process.StandardError.ReadToEndAsync()
-            if (!$process.WaitForExit(60000)) {
+            if (-not $process.WaitForExit(60000)) {
                 $process.Kill($true)
                 $null = $process.WaitForExit(5000)
                 throw "Browser timeout for $mode."
@@ -44,18 +44,18 @@ foreach ($mode in 'web','desktop') {
         }
         $result = [Net.WebUtility]::HtmlDecode($Matches[1]) | ConvertFrom-Json
         if ($result.fatal) { throw $result.fatal }
-        $expected = if ($mode -eq 'web') { 13 } else { 12 }
+        $expected = if ($mode -eq 'web') { 15 } else { 14 }
         if ($result.report.Count -ne $expected) { throw "Incomplete test suite for $mode." }
         foreach ($row in $result.report) {
             $row | ConvertTo-Json -Compress
-            if ($row.pass -isnot [bool] -or !$row.pass) { $failed++ }
+            if ($row.pass -isnot [bool] -or -not $row.pass) { $failed++ }
         }
         if ($result.errors) { Write-Warning "$mode reported $($result.errors) browser error(s)." }
-        if ($result.errors -and !$failed) { throw "Unexpected browser errors for $mode." }
+        if ($result.errors -and -not $failed) { throw "Unexpected browser errors for $mode." }
     } finally {
         $folder = (Resolve-Path -LiteralPath $browserProfile.FullName).Path
         if ($folder -eq $browserProfile.FullName -and
-            !(Get-Item -LiteralPath $folder).LinkType -and
+            -not (Get-Item -LiteralPath $folder).LinkType -and
             (Split-Path $folder -Parent) -eq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -and
             (Split-Path $folder -Leaf) -like 'dreamine-browser-*') {
             Remove-Item -LiteralPath $folder -Recurse -Force

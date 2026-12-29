@@ -139,15 +139,8 @@
         }
     }
 
-    // Event and timer callbacks have no caller awaiting the playback task.
     function requestPlay(video, elementId) {
-        safePlay(video, elementId).catch(error => {
-            console.warn(LOG, 'Playback setup failed:', elementId, error);
-        });
-    }
-
-    function awaitMicrotaskSafePlay(video, elementId) {
-        setTimeout(() => { requestPlay(video, elementId); }, 0);
+        safePlay(video, elementId).catch(error => console.warn(LOG, 'Playback setup failed:', elementId, error));
     }
 
     function wireVideoRecoveryEvents(elementId, source, video) {
@@ -279,8 +272,10 @@
                 try {
                     setTileStatus(video, 'Recovering HLS buffer...', true);
                     current.hls.stopLoad();
-                    awaitMicrotaskSafePlay(video, elementId);
                     current.hls.startLoad(-1);
+                    setTimeout(() => {
+                        if (players.get(elementId) === current) requestPlay(video, elementId);
+                    }, 0);
                     return;
                 } catch (err) {
                     console.warn(LOG, 'hls startLoad recovery failed:', elementId, err);
