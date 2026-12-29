@@ -93,6 +93,8 @@ foreach (var tree in syntaxTrees)
     var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
     foreach (var declaration in root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
     {
+        // Extension blocks group members but do not introduce a named type.
+        if (declaration is ExtensionBlockDeclarationSyntax) continue;
         var symbol = model.GetDeclaredSymbol(declaration) as INamedTypeSymbol;
         var isAttribute = declaration is ClassDeclarationSyntax && IsAttribute(symbol, declaration);
         var (category, syntaxKind, ontologyType) = ClassifyDeclaration(declaration, isAttribute);

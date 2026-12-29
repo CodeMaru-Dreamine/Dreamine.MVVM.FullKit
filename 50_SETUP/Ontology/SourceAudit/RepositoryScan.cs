@@ -115,7 +115,7 @@ internal sealed class RepositoryScan
         var root = await tree.GetRootAsync();
         foreach (var member in root.DescendantNodes().OfType<MemberDeclarationSyntax>())
         {
-            if (member is BaseTypeDeclarationSyntax declaration)
+            if (member is BaseTypeDeclarationSyntax declaration and not ExtensionBlockDeclarationSyntax)
             {
                 AddMember(declaration, file, fileId, "class", declaration.Identifier.ValueText);
             }
