@@ -138,7 +138,7 @@ jobs:
           if ((dotnet --version) -ne '10.0.405') { throw 'Expected stable SDK 10.0.405.' }
           if ($env:GITHUB_REF -eq 'refs/heads/main' -and $env:HAS_SONAR -ne 'true') { throw 'Required Sonar analysis is unavailable.' }
 
-      - name: Test release policy, package contracts and clean consumer
+      - name: Test package contracts, consumers and browser recovery
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -155,10 +155,11 @@ jobs:
           $results = Join-Path $env:RUNNER_TEMP TestResults
           $null = New-Item -Path $results -ItemType Directory -Force
           $config = New-PesterConfiguration
-          $config.Run.Path = './.github/nuget/Release.Tests.ps1'
+          $browser = './20_SOURCES/200. Tests/Browser.Tests'
+          $config.Run.Path = @('./.github/nuget/Release.Tests.ps1', "$browser/Playback.Tests.ps1")
           $config.Run.PassThru = $true
           $config.CodeCoverage.Enabled = $true
-          $config.CodeCoverage.Path = './.github/nuget/*.ps1'
+          $config.CodeCoverage.Path = @('./.github/nuget/*.ps1', "$browser/*.ps1")
           $config.CodeCoverage.ExcludeTests = $false
           $config.CodeCoverage.OutputPath = "$results/pester.xml"
           $config.TestResult.Enabled = $true
@@ -168,7 +169,7 @@ jobs:
           $coverage = $result.CodeCoverage
           $commands = @($coverage.CommandsExecuted) + @($coverage.CommandsMissed)
           $files = @($commands | Group-Object File)
-          $expected = @(Get-ChildItem .github/nuget/*.ps1)
+          $expected = @(Get-ChildItem -Path $config.CodeCoverage.Path.Value -File)
           if ($files.Count -ne $expected.Count) { throw 'Incomplete PowerShell measurement.' }
           $doc = [xml]'<coverage version="1"/>'
           foreach ($file in $files) {
@@ -201,6 +202,10 @@ jobs:
             --version "$env:SONAR_SCANNER_VERSION"
 
       - name: Restore test projects
+        env:
+          NuGetAudit: "true"
+          NuGetAuditMode: all
+          WarningsAsErrors: "NU1901;NU1902;NU1903;NU1904"
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           dotnet restore "20_SOURCES/200. Tests/Dreamine.FullKit.Tests/Dreamine.FullKit.Tests.csproj"
@@ -399,6 +404,10 @@ jobs:
           package-manager-cache: false
 
       - name: Rebuild verified bilingual repository evidence
+        env:
+          NuGetAudit: "true"
+          NuGetAuditMode: all
+          WarningsAsErrors: "NU1901;NU1902;NU1903;NU1904"
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
