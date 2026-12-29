@@ -139,8 +139,15 @@
         }
     }
 
+    // Event and timer callbacks have no caller awaiting the playback task.
+    function requestPlay(video, elementId) {
+        safePlay(video, elementId).catch(error => {
+            console.warn(LOG, 'Playback setup failed:', elementId, error);
+        });
+    }
+
     function awaitMicrotaskSafePlay(video, elementId) {
-        setTimeout(() => { safePlay(video, elementId); }, 0);
+        setTimeout(() => { requestPlay(video, elementId); }, 0);
     }
 
     function wireVideoRecoveryEvents(elementId, source, video) {
@@ -153,10 +160,10 @@
         video.onstalled = function () { restart('stalled'); };
         video.onerror = function () { restart('video error'); };
         video.onemptied = function () { restart('emptied'); };
-        video.onsuspend = function () { safePlay(video, elementId); };
+        video.onsuspend = function () { requestPlay(video, elementId); };
         video.onwaiting = function () {
             setTileStatus(video, 'Buffering stream...', true);
-            safePlay(video, elementId);
+            requestPlay(video, elementId);
         };
         video.onplaying = function () { setTileStatus(video, null, false); };
         video.oncanplay = function () { setTileStatus(video, null, false); };
@@ -234,7 +241,7 @@
             }
 
             if (video.paused && video.readyState >= 2) {
-                safePlay(video, elementId);
+                requestPlay(video, elementId);
             }
 
             if (video.readyState < 2) {
@@ -247,7 +254,7 @@
                 if (lowReadyCount >= LOW_READY_LIMIT) {
                     lowReadyCount = 0;
                     console.warn(LOG, 'video readyState stayed low. restarting player:', elementId, video.readyState);
-                    init(elementId, source);
+                    requestInit(elementId, source);
                 }
                 return;
             }
@@ -281,8 +288,14 @@
             }
 
             setTileStatus(video, 'Recovering frozen stream...', true);
-            init(elementId, source);
+            requestInit(elementId, source);
         }, WATCHDOG_INTERVAL_MS);
+    }
+
+    function requestInit(elementId, source) {
+        init(elementId, source).catch(error => {
+            console.warn(LOG, 'Player recovery failed:', elementId, error);
+        });
     }
 
     function scheduleRetry(elementId, source, delayMs) {
@@ -293,7 +306,7 @@
         }
 
         const retryTimerId = setTimeout(() => {
-            init(elementId, source);
+            requestInit(elementId, source);
         }, delayMs);
 
         const player = players.get(elementId);
@@ -373,18 +386,18 @@
                 const levelCount = data && data.levels ? data.levels.length : 'n/a';
                 console.log(LOG, 'manifest parsed:', elementId, 'levels:', levelCount);
                 setTileStatus(video, 'Starting playback...', true);
-                safePlay(video, elementId);
+                requestPlay(video, elementId);
             });
 
             hls.on(window.Hls.Events.LEVEL_LOADED, function () {
-                safePlay(video, elementId);
+                requestPlay(video, elementId);
             });
 
             hls.on(window.Hls.Events.FRAG_BUFFERED, function (_event, data) {
                 const sn = data && data.frag ? data.frag.sn : 'n/a';
                 console.log(LOG, 'fragment buffered:', elementId, 'sn:', sn);
                 setTileStatus(video, null, false);
-                safePlay(video, elementId);
+                requestPlay(video, elementId);
             });
 
             hls.on(window.Hls.Events.ERROR, function (_event, data) {
@@ -478,7 +491,7 @@
                 continue;
             }
 
-            safePlay(player.video, elementId);
+            requestPlay(player.video, elementId);
             if (player.hls) {
                 try { player.hls.startLoad(-1); } catch { }
             }
@@ -486,7 +499,7 @@
     });
 
     window.dreamineVmsHls = {
-        version: '2026.05.27.5',
+        version: '2026.12.29.1',
         init: init,
         ensure: ensure,
         ensureOrInit: ensure,

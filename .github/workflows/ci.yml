@@ -369,6 +369,10 @@ jobs:
           dotnet test "20_SOURCES/200. Tests/Wedding.Layouts.Contracts.Tests/Wedding.Layouts.Contracts.Tests.csproj" --no-restore --configuration Release -m:1 --verbosity minimal --collect:"XPlat Code Coverage" --settings $settings --results-directory "$results\wedding-contracts" --logger "trx;LogFileName=wedding-contracts.trx"
           dotnet test "20_SOURCES/200. Tests/WeddingPlatform.LayoutWorkflow.Tests/WeddingPlatform.LayoutWorkflow.Tests.csproj" --no-restore --configuration Release -m:1 --verbosity minimal --collect:"XPlat Code Coverage" --settings $settings --results-directory "$results\wedding-workflow" --logger "trx;LogFileName=wedding-workflow.trx"
 
+      - name: Test camera recovery and crop overlay in a headless browser
+        shell: pwsh
+        run: "& './20_SOURCES/200. Tests/Browser.Tests/Test-Browser.ps1'"
+
       - name: Run wedding layout pipeline smoke test
         run: dotnet run --project "20_SOURCES/200. Tests/Wedding.Layouts.PipelineSmoke/Wedding.Layouts.PipelineSmoke.csproj" --no-restore --configuration Release
 
