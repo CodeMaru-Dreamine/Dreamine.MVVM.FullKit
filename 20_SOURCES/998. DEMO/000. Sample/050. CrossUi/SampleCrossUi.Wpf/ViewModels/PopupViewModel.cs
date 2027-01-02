@@ -11,7 +11,7 @@ namespace SampleCrossUi.Wpf.ViewModels;
 /// <para>Encapsulates popup view model functionality and related state.</para>
 /// \endif
 /// </summary>
-public partial class PopupViewModel : ViewModelBase
+public partial class PopupViewModel : ViewModelBase, System.IDisposable
 {
     /// <summary>
     /// \if KO
@@ -96,7 +96,30 @@ public partial class PopupViewModel : ViewModelBase
     /// </param>
     public PopupViewModel(PopupEvent @event)
     {
-        _event = @event;
-        Event.Changed += (_, _) => OnPropertyChanged(nameof(LastResult));
+        _event = @event ?? throw new System.ArgumentNullException(nameof(@event));
+        _event.Changed += OnResultChanged;
+    }
+
+    private bool _disposed;
+
+    private void OnResultChanged(object? sender, System.EventArgs args)
+    {
+        if (!_disposed) OnPropertyChanged(nameof(LastResult));
+    }
+
+    /// <summary>Disconnects this page from its borrowed event source at final close.</summary>
+    public void Dispose()
+    {
+        Dispose(true);
+        System.GC.SuppressFinalize(this);
+    }
+
+    /// <summary>Releases the page subscription once without disposing the publisher.</summary>
+    /// <param name="disposing">True for managed cleanup.</param>
+    protected virtual void Dispose(bool disposing)
+    {
+        if (!disposing || _disposed) return;
+        _disposed = true;
+        _event.Changed -= OnResultChanged;
     }
 }

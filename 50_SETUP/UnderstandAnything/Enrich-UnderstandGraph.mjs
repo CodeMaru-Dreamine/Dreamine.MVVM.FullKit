@@ -245,6 +245,42 @@ const classesByFile = new Map();
 for (const node of functions) (functionsByFile.get(node.filePath) ?? functionsByFile.set(node.filePath, []).get(node.filePath)).push(node);
 for (const node of classes) (classesByFile.get(node.filePath) ?? classesByFile.set(node.filePath, []).get(node.filePath)).push(node);
 
+// A simple name can belong to several unrelated nested types. Cross-file
+// inference requires a complete identifier for each enclosing type as well.
+const enclosingTypes = new Map();
+for (const cls of classes) {
+  const parents = (classesByFile.get(cls.filePath) ?? []).filter(other =>
+    cls.lineRange && other.lineRange && other.lineRange[0] <= cls.lineRange[0] &&
+    other.lineRange[1] >= cls.lineRange[1] &&
+    (other.lineRange[0] < cls.lineRange[0] || other.lineRange[1] > cls.lineRange[1]));
+  if (parents.length) enclosingTypes.set(cls.id, parents.map(type => type.name));
+}
+
+// The sample index also contains Markdown and XAML. Tokenize C# identifiers
+// separately only when checking nesting or cross-file access to a private member.
+const exactIdentifiers = new Map();
+function referencesType(file, cls, requireOwner = false) {
+  if (!cls?.name || file === cls.filePath) return false;
+  const parents = enclosingTypes.get(cls.id);
+  if (!parents && !requireOwner) return identifiersByFile.get(file)?.has(cls.name) ?? false;
+  if (!exactIdentifiers.has(file)) {
+    const text = readSource(file)?.text ?? "";
+    exactIdentifiers.set(file, new Set(text.match(/[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Cf}]*/gu) ?? []));
+  }
+  const names = exactIdentifiers.get(file);
+  return names.has(cls.name) && (parents ?? []).every(name => names.has(name));
+}
+
+function plausibleCall(file, target) {
+  if (file === target.filePath) return true;
+  const owner = nodesById.get(target.apiMeta?.containingType);
+  if (!owner?.name) return false;
+  // Extension methods and inherited members may be called without naming their type.
+  // A private member across partial declarations or a nested type needs stronger evidence.
+  if (!enclosingTypes.has(owner.id) && target.apiMeta.accessibility !== "private") return true;
+  return referencesType(file, owner, true);
+}
+
 const fingerprintFiles = fingerprints.files ?? {};
 const classNameIndex = new Map();
 const functionNameIndex = new Map();
@@ -266,8 +302,8 @@ for (const node of classes) {
   const body = source.lines.slice(start - 1, end).join("\n");
   const properties = unique([...body.matchAll(/\b(?:public|protected|internal)\s+(?:static\s+|virtual\s+|override\s+|required\s+|init\s+|new\s+)*([\w<>,.?\[\] ]+)\s+([A-Za-z_]\w*)\s*\{\s*(?:get|set|init)\b/g)].map((match) => `${compact(match[1])} ${match[2]}`));
   const events = unique([...body.matchAll(/\bevent\s+([\w<>,.?\[\] ]+)\s+([A-Za-z_]\w*)/g)].map((match) => `${compact(match[1])} ${match[2]}`));
-  const relatedSamples = (sampleIndex.get(node.name) ?? []).filter(file => file !== node.filePath).slice(0, 12);
-  const relatedTests = (testIndex.get(node.name) ?? []).filter(file => file !== node.filePath).slice(0, 12);
+  const relatedSamples = (sampleIndex.get(node.name) ?? []).filter(file => referencesType(file, node)).slice(0, 12);
+  const relatedTests = (testIndex.get(node.name) ?? []).filter(file => referencesType(file, node)).slice(0, 12);
   const obsolete = /\[Obsolete(?:Attribute)?(?:\(([^\]]*)\))?\]/.exec(source.lines.slice(Math.max(0, start - 5), start).join(" "));
   node.summary = doc.summary || node.summary;
   node.apiMeta = {
@@ -308,8 +344,7 @@ for (const node of functions) {
     if (!exceptions.some((item) => item.type === exception.type)) exceptions.push(exception);
   }
   // A bare name such as Dispose, Execute or Reset does not establish a method reference.
-  const matchesOwner = file => file !== node.filePath && containingClass
-    && identifiersByFile.get(file)?.has(containingClass.name);
+  const matchesOwner = file => referencesType(file, containingClass);
   const relatedSamples = (sampleIndex.get(node.name) ?? []).filter(matchesOwner).slice(0, 12);
   const relatedTests = (testIndex.get(node.name) ?? []).filter(matchesOwner).slice(0, 12);
   node.summary = doc.summary || node.summary;
@@ -401,7 +436,8 @@ for (const fn of functions) {
         (candidate.apiMeta?.containingType && source.text.includes(nodesById.get(candidate.apiMeta.containingType)?.name))));
     const sameFile = candidates.filter((candidate) => candidate.filePath === fn.filePath);
     const target = sameFile.length === 1 ? sameFile[0] : candidates.length === 1 ? candidates[0] : null;
-    if (target) addEdge(fn.id, target.id, "calls", "identifier-call", 0.65);
+    // Do not turn an ambiguous call into a new assertion by filtering candidates first.
+    if (target && plausibleCall(fn.filePath, target)) addEdge(fn.id, target.id, "calls", "identifier-call", 0.65);
   }
 }
 

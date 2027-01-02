@@ -39,6 +39,7 @@ try {
     $env:PYTHONUTF8 = '1'
     $env:GITHUB_SHA = git -C $root rev-parse --verify HEAD
     if ($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot identify the checkout.' }
+    & $node --test "$graphs/tests/Enrich-UnderstandGraph.Tests.mjs"
     & $python -m pip check
     $parameters = @("$graphs/Prepare-Viewer.py", $root)
     if ($ViewerArchive) { $parameters += (Resolve-Path -LiteralPath $ViewerArchive).Path }

@@ -30,6 +30,12 @@ Verify every submodule is at the recorded gitlink before starting. A leading min
 
 PowerShell 스크립트가 검증한 뷰어와 영문·한글 문서를 준비합니다. 구문 트리와 프로젝트 XML에서 얻은 구조를 바탕으로 두 언어의 근거를 보강하고, 별도 소스 감사와 그래프 검증을 거칩니다. 구조 스캔은 동적 MSBuild 속성이나 런타임 호출을 추론하지 않습니다. 타깃 수, 양성·음성 대조군 및 미해결 선언을 확인합니다. 웹 대시보드만으로는 전체 테스트를 실행할 수 없습니다.
 
+### Inferred links / 추론한 연결
+
+Run `node --test 50_SETUP/UnderstandAnything/tests/Enrich-UnderstandGraph.Tests.mjs` to check both languages in temporary directories. The evidence build runs the same check. Cross-file links for nested types require identifiers for the containing types. A private member also needs evidence of its declaring type, including across partial declarations. Filtering a selected target keeps ambiguous calls unresolved. Comments, aliases and inheritance can still affect results. Use the source and project build to confirm a call.
+
+임시 폴더에서 두 언어의 관계 추론을 확인합니다. 자료를 생성할 때도 같은 검사를 실행합니다. 다른 파일에서 중첩 형식을 참조하면 바깥 형식 이름까지 확인합니다. 분할 선언된 형식의 비공개 멤버를 연결하려면 해당 형식의 이름도 필요합니다. 후보가 여러 개면 연결을 확정하지 않습니다. 주석과 별칭, 상속의 영향이 남으므로 호출 여부는 원본 코드와 프로젝트 빌드로 확인합니다.
+
 ## Refresh and diagnosis / 갱신과 문제 해결
 
 Use a fresh checkout after source or gitlink changes. Do not commit generated trees. Never point this script at a deployed site. Copy a validated artifact set as a unit when testing offline. The runtime reads a newer gzip file, or the gzip file alone, and validates the decompressed SHA-256 against the manifest. A newer or equally dated raw JSON takes precedence. Load metrics count the bytes of the selected representation plus the other repository inputs. Raw and gzip sizes are separately available in the manifest. An archive mismatch is a failed load. Rebuild the whole set after a failed validation.

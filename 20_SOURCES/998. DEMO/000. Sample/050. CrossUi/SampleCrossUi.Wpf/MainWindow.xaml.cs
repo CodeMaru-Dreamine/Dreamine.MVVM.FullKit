@@ -27,11 +27,24 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        DataContext = DMContainer.Resolve<MainViewModel>();
+        var navigation = DMContainer.Resolve<MainViewModel>();
+        try { DataContext = navigation; }
+        catch
+        {
+            navigation.Detach();
+            throw;
+        }
 
         // DreamineNavigationBar.AutoLogoutOccurred is static — subscribe once per window.
         DreamineNavigationBar.AutoLogoutOccurred += OnAutoLogoutOccurred;
-        Closed += (_, _) => DreamineNavigationBar.AutoLogoutOccurred -= OnAutoLogoutOccurred;
+        Closed += OnClosed;
+
+        void OnClosed(object? sender, System.EventArgs args)
+        {
+            Closed -= OnClosed;
+            DreamineNavigationBar.AutoLogoutOccurred -= OnAutoLogoutOccurred;
+            navigation.Detach();
+        }
     }
 
     /// <summary>

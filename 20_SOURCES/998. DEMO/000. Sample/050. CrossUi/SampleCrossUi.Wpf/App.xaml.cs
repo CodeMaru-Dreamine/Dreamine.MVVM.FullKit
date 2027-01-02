@@ -43,15 +43,15 @@ public partial class App : Application
 
         DMContainer.Register<ICounterService, CounterService>();
         DMContainer.Register<CounterEvent>();
-        DMContainer.Register<CounterViewModel>();
+        DMContainer.RegisterSingleton<CounterViewModel>();
         DMContainer.Register<LightBulbModel>();
         DMContainer.Register<LightBulbEvent>();
-        DMContainer.Register<LightBulbViewModel>();
+        DMContainer.RegisterSingleton<LightBulbViewModel>();
         DMContainer.RegisterSingleton<IPopupService, DreaminePopupService>();
         DMContainer.Register<ControlsEvent>();
-        DMContainer.Register<ControlsViewModel>();
+        DMContainer.RegisterSingleton<ControlsViewModel>();
         DMContainer.Register<PopupEvent>();
-        DMContainer.Register<PopupViewModel>();
+        DMContainer.RegisterSingleton<PopupViewModel>();
         DMContainer.Register<MainViewModel>();
 
         // DreamineLocalizationManager에 샘플 번역 데이터를 주입해서
@@ -75,5 +75,13 @@ public partial class App : Application
             Shutdown();
         };
         mainWindow.Show();
+    }
+
+    /// <summary>Releases the application's page models after the last window has closed.</summary>
+    /// <param name="e">WPF exit event arguments.</param>
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try { DMContainer.Reset(); }
+        finally { base.OnExit(e); }
     }
 }

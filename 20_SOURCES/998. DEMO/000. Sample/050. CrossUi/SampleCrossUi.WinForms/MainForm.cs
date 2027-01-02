@@ -146,9 +146,15 @@ public sealed class MainForm : Form
     /// <para>Initializes a new instance of the <see cref="MainForm"/> class with the specified settings.</para>
     /// \endif
     /// </summary>
-    public MainForm() : this(
-        new CounterViewModel(new CounterEvent(new SampleCrossUi.Shared.Services.CounterService())),
-        new LightBulbViewModel(new LightBulbEvent(new LightBulbModel()))) { }
+    public MainForm() : this(null, null, true) { }
+
+    private readonly Stack<IDisposable> _owned = new();
+
+    private T Own<T>(T item) where T : IDisposable
+    {
+        _owned.Push(item);
+        return item;
+    }
 
     /// <summary>
     /// \if KO
@@ -175,28 +181,46 @@ public sealed class MainForm : Form
     /// \endif
     /// </param>
     public MainForm(CounterViewModel counterVm, LightBulbViewModel lightBulbVm)
+        : this(counterVm, lightBulbVm, false) { }
+
+    private MainForm(CounterViewModel? counterVm, LightBulbViewModel? lightBulbVm, bool createModels)
     {
-        InitializeComponent();
-
-        Resize += (_, _) => CenterNavFlow();
-        Load += (_, _) => CenterNavFlow();
-
-        _navButtons = [_btnCounter, _btnLightBulb, _btnControls, _btnPopup];
-        for (int i = 0; i < _navButtons.Length; i++)
+        try
         {
-            var idx = i;
-            _navButtons[i].Click += (_, _) => Navigate(idx);
+            InitializeComponent();
+
+            Resize += (_, _) => CenterNavFlow();
+            Load += (_, _) => CenterNavFlow();
+
+            _navButtons = [_btnCounter, _btnLightBulb, _btnControls, _btnPopup];
+            for (int i = 0; i < _navButtons.Length; i++)
+            {
+                var idx = i;
+                _navButtons[i].Click += (_, _) => Navigate(idx);
+            }
+
+            if (LicenseManager.UsageMode == LicenseUsageMode.Designtime)
+                return;
+
+            if (createModels)
+            {
+                counterVm = Own(new CounterViewModel(new CounterEvent(new SampleCrossUi.Shared.Services.CounterService())));
+                lightBulbVm = Own(new LightBulbViewModel(new LightBulbEvent(new LightBulbModel())));
+            }
+
+            _counterPage = Own(new CounterPage(counterVm!));
+            _lightBulbPage = Own(new LightBulbPage(lightBulbVm!));
+            var controls = Own(new ControlsViewModel(new ControlsEvent()));
+            _controlsPage = Own(new ControlsPage(controls));
+            _popupPage = Own(new PopupPage());
+            Navigate(0);
         }
-
-        if (LicenseManager.UsageMode == LicenseUsageMode.Designtime)
-            return;
-
-        _counterPage   = new CounterPage(counterVm);
-        _lightBulbPage = new LightBulbPage(lightBulbVm);
-        _controlsPage  = new ControlsPage(new ControlsViewModel(new ControlsEvent()));
-        _popupPage     = new PopupPage();
-
-        Navigate(0);
+        catch (Exception failure)
+        {
+            try { Dispose(); }
+            catch (Exception cleanup) { throw new AggregateException(failure, cleanup); }
+            throw;
+        }
     }
 
     /// <summary>
@@ -360,13 +384,17 @@ public sealed class MainForm : Form
     /// </param>
     protected override void Dispose(bool disposing)
     {
+        List<Exception>? errors = null;
         if (disposing)
         {
-            _counterPage?.Dispose();
-            _lightBulbPage?.Dispose();
-            _controlsPage?.Dispose();
-            _popupPage?.Dispose();
+            while (_owned.TryPop(out var item))
+            {
+                try { item.Dispose(); }
+                catch (Exception ex) { (errors ??= new()).Add(ex); }
+            }
         }
-        base.Dispose(disposing);
+        try { base.Dispose(disposing); }
+        catch (Exception ex) { (errors ??= new()).Add(ex); }
+        if (errors is not null) throw new AggregateException(errors);
     }
 }
