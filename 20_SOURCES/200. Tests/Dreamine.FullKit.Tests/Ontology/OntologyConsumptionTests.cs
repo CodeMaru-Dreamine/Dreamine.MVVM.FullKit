@@ -52,12 +52,12 @@ public sealed class OntologyConsumptionTests
     public async Task Repository_IndexesExtensionMembersWithoutAnonymousType()
     {
         ActualContext context = await Actual.Value;
-        var query = new OntologyQuery(FilePath: "SampleCrossUi.Unity/Bridge/Compatibility.cs", IncludeExcluded: true);
+        var query = new OntologyQuery(FilePath: "200. Tests/Fixtures/ExtensionBlocks/ExtensionBlockFixture.cs", IncludeExcluded: true);
         OntologyPage<OntologyNode> page = await context.Repository.SearchNodesAsync(query, 1, 100, CancellationToken.None);
 
         Assert.Equal(page.TotalCount, page.Items.Count);
-        Assert.Single(page.Items, node => node.CanonicalName == "NullGuardExtensions" && node.EffectiveType == "CodeClass");
-        Assert.Single(page.Items, node => node.CanonicalName == "ThrowIfNull" && node.EffectiveType == "Method");
+        Assert.Single(page.Items, node => node.CanonicalName == "ExtensionBlockFixture" && node.EffectiveType == "CodeClass");
+        Assert.Single(page.Items, node => node.CanonicalName == "Mark" && node.EffectiveType == "Method");
         Assert.DoesNotContain(page.Items, node => string.IsNullOrWhiteSpace(node.CanonicalName));
     }
 
