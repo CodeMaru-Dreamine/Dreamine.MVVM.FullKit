@@ -52,7 +52,7 @@ public sealed class OntologyConsumptionTests
     public async Task Repository_IndexesExtensionMembersWithoutAnonymousType()
     {
         ActualContext context = await Actual.Value;
-        var query = new OntologyQuery(FilePath: "200. Tests/Fixtures/ExtensionBlocks/ExtensionBlockFixture.cs", IncludeExcluded: true);
+        var query = new OntologyQuery(FilePath: "998. DEMO/000. Sample/099. LanguageFixtures/ExtensionBlocks/ExtensionBlockFixture.cs", IncludeExcluded: true);
         OntologyPage<OntologyNode> page = await context.Repository.SearchNodesAsync(query, 1, 100, CancellationToken.None);
 
         Assert.Equal(page.TotalCount, page.Items.Count);
